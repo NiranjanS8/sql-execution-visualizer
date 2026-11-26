@@ -698,3 +698,97 @@ func (unknownNode) Kind() planner.Kind       { return planner.Kind("mystery") }
 func (unknownNode) Children() []planner.Node { return nil }
 func (unknownNode) Schema() catalog.Schema   { return catalog.Schema{} }
 func (unknownNode) Describe() string         { return "" }
+
+func TestRecorderJoinRecordsBothInputs(t *testing.T) {
+	rows, trace := execute(t, `
+		SELECT e.name, d.name
+		FROM employees e JOIN departments d ON e.dept_id = d.id
+	`, metrics.DefaultOptions())
+
+	if len(rows) != 7 {
+		t.Fatalf("rows = %d, want 7", len(rows))
+	}
+
+	join := nodeOfKind(t, trace, planner.KindJoin)
+	if len(join.Children) != 2 {
+		t.Fatalf("children = %d, want 2", len(join.Children))
+	}
+	if len(join.Inputs) != 2 {
+		t.Fatalf("inputs = %d, want 2", len(join.Inputs))
+	}
+	if join.Inputs[0].NodeID != join.Children[0] || join.Inputs[1].NodeID != join.Children[1] {
+		t.Errorf("input ids = %q, %q, want the children %q, %q",
+			join.Inputs[0].NodeID, join.Inputs[1].NodeID, join.Children[0], join.Children[1])
+	}
+	if join.Inputs[0].Rows != 8 {
+		t.Errorf("left rows = %d, want 8", join.Inputs[0].Rows)
+	}
+	if join.Inputs[1].Rows != 4 {
+		t.Errorf("right rows = %d, want 4", join.Inputs[1].Rows)
+	}
+	if want := join.Inputs[0].Rows + join.Inputs[1].Rows; join.RowsIn != want {
+		t.Errorf("rows in = %d, want the sum of both inputs %d", join.RowsIn, want)
+	}
+	if join.RowsOut != 7 {
+		t.Errorf("rows out = %d, want 7", join.RowsOut)
+	}
+	if join.Status != metrics.StatusCompleted {
+		t.Errorf("status = %q, want completed", join.Status)
+	}
+
+	for _, row := range join.Inputs[0].Sample.Rows {
+		if len(row) != 5 {
+			t.Errorf("left sample row width = %d, want 5", len(row))
+		}
+	}
+	for _, row := range join.Inputs[1].Sample.Rows {
+		if len(row) != 4 {
+			t.Errorf("right sample row width = %d, want 4", len(row))
+		}
+	}
+	if len(join.Input.Rows) != len(join.Inputs[0].Sample.Rows) {
+		t.Errorf("Input does not mirror the first input: %d vs %d rows",
+			len(join.Input.Rows), len(join.Inputs[0].Sample.Rows))
+	}
+}
+
+func TestRecorderLeftJoinCountsUnmatchedRows(t *testing.T) {
+	rows, trace := execute(t, `
+		SELECT e.name, d.name
+		FROM employees e LEFT JOIN departments d ON e.dept_id = d.id
+	`, metrics.DefaultOptions())
+
+	if len(rows) != 8 {
+		t.Fatalf("rows = %d, want 8", len(rows))
+	}
+
+	join := nodeOfKind(t, trace, planner.KindJoin)
+	if join.RowsOut != 8 {
+		t.Errorf("rows out = %d, want 8", join.RowsOut)
+	}
+	if join.Inputs[0].Rows != 8 || join.Inputs[1].Rows != 4 {
+		t.Errorf("inputs = %d, %d, want 8, 4", join.Inputs[0].Rows, join.Inputs[1].Rows)
+	}
+	for _, row := range join.Output.Rows {
+		if len(row) != 9 {
+			t.Errorf("output sample row width = %d, want 9", len(row))
+		}
+	}
+}
+
+func TestRecorderJoinEmitsOneEdgePerInput(t *testing.T) {
+	_, trace := execute(t, `
+		SELECT e.name FROM employees e JOIN departments d ON e.dept_id = d.id
+	`, metrics.DefaultOptions())
+
+	join := nodeOfKind(t, trace, planner.KindJoin)
+	fromJoin := 0
+	for _, edge := range trace.Edges {
+		if edge.From == join.ID {
+			fromJoin++
+		}
+	}
+	if fromJoin != 2 {
+		t.Errorf("edges from join = %d, want 2", fromJoin)
+	}
+}

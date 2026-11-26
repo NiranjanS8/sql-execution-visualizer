@@ -11,9 +11,10 @@
 //     exclusive time: the time spent inside its own Next calls, excluding time
 //     spent waiting on its child. The trace Duration runs from the first
 //     operator call to Finish.
-//   - RowsIn counts rows the node successfully pulled from its child. RowsOut
+//   - RowsIn counts rows the node successfully pulled from its inputs. RowsOut
 //     counts rows the node successfully returned to its parent. Scan has no
-//     child, so its RowsIn is zero.
+//     inputs, so its RowsIn is zero. A join has two inputs, and its RowsIn is the
+//     sum of the rows pulled from both.
 //   - Samples retain copies of at most SampleLimit rows per point. Truncated is
 //     true when at least one row was not retained, including when sampling is
 //     disabled but rows flowed.
@@ -77,6 +78,15 @@ type Edge struct {
 	To   string
 }
 
+// NodeInput is the recorded stream from one input of an operator. Unary
+// operators have one input; a join has two, left first. NodeID is the child
+// operator that produced the rows.
+type NodeInput struct {
+	NodeID string
+	Rows   int64
+	Sample Sample
+}
+
 // Node is one operator's recorded state. Nodes are ordered by their stable ID.
 type Node struct {
 	ID       string
@@ -93,6 +103,9 @@ type Node struct {
 	Status Status
 	Error  string
 
+	// Inputs describes each input stream in data-flow order. Input mirrors the
+	// first input's sample for consumers that only handle unary nodes.
+	Inputs []NodeInput
 	Input  Sample
 	Output Sample
 }

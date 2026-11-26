@@ -100,4 +100,69 @@ describe("OperatorInspector", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("division by zero");
     expect(screen.getByText("failed")).toBeInTheDocument();
   });
+
+  it("shows both input streams for a join", () => {
+    const leftColumns: QueryColumn[] = [
+      { id: "c1", name: "name", type: "text" },
+      { id: "c2", name: "dept_id", type: "integer" },
+    ];
+    const rightColumns: QueryColumn[] = [
+      { id: "c1", name: "id", type: "integer" },
+      { id: "c2", name: "name", type: "text" },
+    ];
+    const join = filterNode({
+      id: "n2",
+      kind: "join",
+      label: "INNER JOIN ON (e.dept_id = d.id)",
+      rowsIn: 12,
+      rowsOut: 7,
+      inputs: [
+        {
+          nodeId: "n3",
+          rowsIn: 8,
+          columns: leftColumns,
+          rows: [["Ada Lovelace", "10"]],
+          truncated: false,
+        },
+        {
+          nodeId: "n4",
+          rowsIn: 4,
+          columns: rightColumns,
+          rows: [["10", "Engineering"]],
+          truncated: false,
+        },
+      ],
+      input: {
+        columns: leftColumns,
+        rows: [["Ada Lovelace", "10"]],
+        truncated: false,
+      },
+      output: {
+        columns: [...leftColumns, ...rightColumns],
+        rows: [["Ada Lovelace", "10", "10", "Engineering"]],
+        truncated: false,
+      },
+    });
+
+    render(<OperatorInspector node={join} />);
+
+    expect(screen.getByRole("heading", { name: "Join" })).toBeInTheDocument();
+    expect(screen.getByText("condition")).toBeInTheDocument();
+
+    const schema = screen.getByRole("region", { name: "Schema" });
+    expect(within(schema).getByText("in 1")).toBeInTheDocument();
+    expect(within(schema).getByText("in 2")).toBeInTheDocument();
+    expect(within(schema).getByText("out")).toBeInTheDocument();
+
+    const left = screen.getByRole("region", { name: "Left input sample" });
+    expect(within(left).getByText("1 of 8 rows")).toBeInTheDocument();
+    expect(within(left).getByText("Ada Lovelace")).toBeInTheDocument();
+
+    const right = screen.getByRole("region", { name: "Right input sample" });
+    expect(within(right).getByText("1 of 4 rows")).toBeInTheDocument();
+    expect(within(right).getByText("Engineering")).toBeInTheDocument();
+
+    const output = screen.getByRole("region", { name: "Output sample" });
+    expect(within(output).getByText("1 of 7 rows")).toBeInTheDocument();
+  });
 });

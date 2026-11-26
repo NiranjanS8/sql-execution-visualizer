@@ -2,6 +2,7 @@ import {
   ArrowDownWideNarrow,
   Columns3,
   Filter,
+  GitMerge,
   Scissors,
   Table2,
   type LucideIcon,
@@ -19,6 +20,7 @@ type OperatorMeta = {
 
 const operators: Record<OperatorKind, OperatorMeta> = {
   scan: { name: "Scan", icon: Table2, colorVariable: "--ql-op-scan" },
+  join: { name: "Join", icon: GitMerge, colorVariable: "--ql-op-join" },
   filter: { name: "Filter", icon: Filter, colorVariable: "--ql-op-filter" },
   sort: { name: "Sort", icon: ArrowDownWideNarrow, colorVariable: "--ql-op-sort" },
   project: { name: "Project", icon: Columns3, colorVariable: "--ql-op-project" },
@@ -90,6 +92,8 @@ export function configurationLabel(kind: OperatorKind): string {
   switch (kind) {
     case "scan":
       return "table";
+    case "join":
+      return "condition";
     case "filter":
       return "predicate";
     case "sort":

@@ -1,9 +1,10 @@
 // Package sqlparse turns SQL text into QueryLens-owned structures.
 //
-// The grammar is a deliberately small subset: one SELECT over one table, with a
-// projection, an optional WHERE predicate, an optional ORDER BY, and an optional
-// LIMIT. Anything else is rejected rather than approximated, and every rejection
-// carries a code and, where possible, a source position.
+// The grammar is a deliberately small subset: one SELECT over a FROM tree of
+// tables connected by INNER and LEFT joins, with a projection, an optional WHERE
+// predicate, an optional ORDER BY, and an optional LIMIT. Anything else is
+// rejected rather than approximated, and every rejection carries a code and,
+// where possible, a source position.
 //
 // Nothing here knows about HTTP, execution, or the frontend. The validator in
 // internal/validate consumes these structures and fills in column bindings.
@@ -22,10 +23,10 @@ type Statement interface {
 	statementNode()
 }
 
-// Select is a single-table SELECT statement.
+// Select is a SELECT statement. From is a table or a left-deep join tree.
 type Select struct {
 	Items   []SelectItem
-	From    TableRef
+	From    FromNode
 	Where   Expression // nil when the statement has no WHERE clause
 	OrderBy []OrderItem
 	Limit   *int // nil when the statement has no LIMIT clause
@@ -34,12 +35,49 @@ type Select struct {
 
 func (*Select) statementNode() {}
 
-// TableRef names the table in FROM and its optional alias.
+// FromNode is one source in the FROM clause: a table reference or a join.
+type FromNode interface {
+	fromNode()
+	Position() Position
+}
+
+// TableRef names a table in FROM and its optional alias.
 type TableRef struct {
 	Name  string
 	Alias string
 	Pos   Position
 }
+
+func (*TableRef) fromNode()            {}
+func (t *TableRef) Position() Position { return t.Pos }
+
+// JoinKind is the supported join family.
+type JoinKind string
+
+const (
+	JoinInner JoinKind = "inner"
+	JoinLeft  JoinKind = "left"
+)
+
+func (k JoinKind) String() string {
+	if k == JoinLeft {
+		return "LEFT JOIN"
+	}
+	return "INNER JOIN"
+}
+
+// Join combines two FROM sources. On is the join predicate and must be present;
+// the grammar never accepts a join without one.
+type Join struct {
+	Kind  JoinKind
+	Left  FromNode
+	Right FromNode
+	On    Expression
+	Pos   Position
+}
+
+func (*Join) fromNode()            {}
+func (j *Join) Position() Position { return j.Pos }
 
 // SelectItem is one entry in the projection.
 type SelectItem struct {
@@ -83,7 +121,8 @@ func (*ColumnRef) exprNode()            {}
 func (c *ColumnRef) Position() Position { return c.Pos }
 
 // ResolvedColumn is the catalog column a ColumnRef binds to. Index is the
-// column's position within Source.Schema.
+// column's position in the row the expression is evaluated against; for a join
+// that row is the concatenation of the joined sources.
 type ResolvedColumn struct {
 	Source *catalog.Table
 	Column catalog.Column

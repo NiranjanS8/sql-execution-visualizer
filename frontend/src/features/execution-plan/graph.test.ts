@@ -68,6 +68,14 @@ describe("displayEdges", () => {
     value.edges = [{ from: "n1", to: "n1" }];
     expect(displayEdges(value)).toEqual([]);
   });
+
+  it("reverses both edges of a join", () => {
+    expect(displayEdges(joinTrace())).toEqual([
+      { id: "n2->n1", source: "n2", target: "n1" },
+      { id: "n3->n2", source: "n3", target: "n2" },
+      { id: "n4->n2", source: "n4", target: "n2" },
+    ]);
+  });
 });
 
 describe("operatorDepths", () => {
@@ -84,6 +92,15 @@ describe("operatorDepths", () => {
       ["n1", 0],
       ["n2", 1],
       ["n3", 2],
+    ]);
+  });
+
+  it("gives both join inputs the same depth", () => {
+    expect([...operatorDepths(joinTrace())]).toEqual([
+      ["n1", 0],
+      ["n2", 1],
+      ["n3", 2],
+      ["n4", 2],
     ]);
   });
 });
@@ -103,6 +120,31 @@ describe("filteredOutPercent", () => {
     expect(filteredOutPercent(node("n1", "project", { rowsIn: 8, rowsOut: 3 }))).toBeNull();
   });
 });
+
+function joinTrace(): ExecutionTrace {
+  return {
+    rootId: "n1",
+    nodes: [
+      node("n1", "project", { label: "e.name, d.name", children: ["n2"] }),
+      node("n2", "join", {
+        label: "INNER JOIN ON (e.dept_id = d.id)",
+        parentId: "n1",
+        children: ["n3", "n4"],
+        rowsIn: 12,
+        rowsOut: 7,
+      }),
+      node("n3", "scan", { label: "employees", parentId: "n2", rowsOut: 8 }),
+      node("n4", "scan", { label: "departments", parentId: "n2", rowsOut: 4 }),
+    ],
+    edges: [
+      { from: "n1", to: "n2" },
+      { from: "n2", to: "n3" },
+      { from: "n2", to: "n4" },
+    ],
+    durationMs: 2,
+    status: "completed",
+  };
+}
 
 describe("layoutPlan", () => {
   it("places producers above consumers", () => {
@@ -132,5 +174,23 @@ describe("layoutPlan", () => {
         status: "completed",
       }),
     ).toEqual({ nodes: [], edges: [] });
+  });
+
+  it("places both join inputs above the join", () => {
+    const layout = layoutPlan(joinTrace());
+    const byId = new Map(layout.nodes.map((entry) => [entry.node.id, entry]));
+
+    const project = byId.get("n1");
+    const join = byId.get("n2");
+    const left = byId.get("n3");
+    const right = byId.get("n4");
+
+    expect(project).toBeDefined();
+    expect(join).toBeDefined();
+    expect(left).toBeDefined();
+    expect(right).toBeDefined();
+    expect(left!.y).toBeLessThan(join!.y);
+    expect(right!.y).toBeLessThan(join!.y);
+    expect(join!.y).toBeLessThan(project!.y);
   });
 });

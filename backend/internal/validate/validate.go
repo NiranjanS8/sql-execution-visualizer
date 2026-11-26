@@ -20,10 +20,14 @@ import (
 const maxSuggestions = 8
 
 // Source is one table in scope. Qualifier is the name a query must use to
-// reference it: the alias when present, otherwise the table name.
+// reference it: the alias when present, otherwise the table name. Offset is the
+// position of its first column in the row produced by the FROM tree; a single
+// table has offset zero, and a join concatenates its inputs.
 type Source struct {
-	Table *catalog.Table
-	Alias string
+	Table  *catalog.Table
+	Alias  string
+	Offset int
+	Pos    sqlparse.Position
 }
 
 func (s Source) Qualifier() string {
@@ -31,6 +35,28 @@ func (s Source) Qualifier() string {
 		return s.Alias
 	}
 	return s.Table.Name
+}
+
+// FromKind identifies a node in the validated FROM tree.
+type FromKind string
+
+const (
+	FromTable FromKind = "table"
+	FromJoin  FromKind = "join"
+)
+
+// From is the validated FROM tree. A table node carries one Source; a join node
+// carries two inputs, the join family, the bound ON predicate, and the schema of
+// the rows it emits.
+type From struct {
+	Kind   FromKind
+	Source Source // FromTable
+
+	Left     *From // FromJoin
+	Right    *From
+	JoinKind sqlparse.JoinKind
+	On       sqlparse.Expression
+	Schema   catalog.Schema
 }
 
 // OutputColumn is one column of the query result. Type is the inferred static
@@ -41,10 +67,11 @@ type OutputColumn struct {
 	Expr sqlparse.Expression
 }
 
-// Query is a validated single-table SELECT. Every ColumnRef reachable from
+// Query is a validated SELECT. Every ColumnRef reachable from the FROM tree,
 // Output, Where, and OrderBy carries a non-nil Resolved binding.
 type Query struct {
-	Source  Source
+	From    *From
+	Sources []Source
 	Output  []OutputColumn
 	Where   sqlparse.Expression // nil when the statement has no WHERE clause
 	OrderBy []sqlparse.OrderItem
@@ -54,13 +81,10 @@ type Query struct {
 // Resolve validates stmt against the tables in the catalog and returns the bound
 // query. The first failure is reported; validation does not collect every error.
 func Resolve(stmt *sqlparse.Select, tables *catalog.Catalog) (*Query, error) {
-	table, ok := tables.Lookup(stmt.From.Name)
-	if !ok {
-		return nil, unknownTable(stmt.From, tables.Names())
+	from, sources, err := resolveFrom(stmt.From, tables, 0)
+	if err != nil {
+		return nil, err
 	}
-
-	source := Source{Table: table, Alias: stmt.From.Alias}
-	sources := []Source{source}
 
 	output, err := resolveProjection(stmt.Items, sources)
 	if err != nil {
@@ -71,7 +95,7 @@ func Resolve(stmt *sqlparse.Select, tables *catalog.Catalog) (*Query, error) {
 		if err := bind(stmt.Where, sources); err != nil {
 			return nil, err
 		}
-		if err := checkPredicate(stmt.Where); err != nil {
+		if err := checkPredicate(stmt.Where, "WHERE"); err != nil {
 			return nil, err
 		}
 	}
@@ -82,12 +106,87 @@ func Resolve(stmt *sqlparse.Select, tables *catalog.Catalog) (*Query, error) {
 	}
 
 	return &Query{
-		Source:  source,
+		From:    from,
+		Sources: sources,
 		Output:  output,
 		Where:   stmt.Where,
 		OrderBy: orderBy,
 		Limit:   stmt.Limit,
 	}, nil
+}
+
+// resolveFrom binds a FROM tree. offset is the position of the node's first
+// column in the row its parent sees, so every Source carries an absolute index.
+func resolveFrom(node sqlparse.FromNode, tables *catalog.Catalog, offset int) (*From, []Source, error) {
+	switch n := node.(type) {
+	case *sqlparse.TableRef:
+		table, ok := tables.Lookup(n.Name)
+		if !ok {
+			return nil, nil, unknownTable(*n, tables.Names())
+		}
+
+		source := Source{Table: table, Alias: n.Alias, Offset: offset, Pos: n.Pos}
+		return &From{Kind: FromTable, Source: source, Schema: table.Schema}, []Source{source}, nil
+
+	case *sqlparse.Join:
+		left, leftSources, err := resolveFrom(n.Left, tables, offset)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		right, rightSources, err := resolveFrom(n.Right, tables, offset+left.Schema.Len())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		sources := append(append([]Source(nil), leftSources...), rightSources...)
+		if err := checkUniqueQualifiers(sources); err != nil {
+			return nil, nil, err
+		}
+
+		if err := bind(n.On, sources); err != nil {
+			return nil, nil, err
+		}
+		if err := checkPredicate(n.On, "ON"); err != nil {
+			return nil, nil, err
+		}
+
+		schema, err := catalog.JoinSchema(left.Schema, right.Schema, n.Kind == sqlparse.JoinLeft)
+		if err != nil {
+			return nil, nil, fmt.Errorf("validate: join schema: %w", err)
+		}
+
+		return &From{
+			Kind:     FromJoin,
+			Left:     left,
+			Right:    right,
+			JoinKind: n.Kind,
+			On:       n.On,
+			Schema:   schema,
+		}, sources, nil
+
+	default:
+		return nil, nil, fmt.Errorf("validate: unsupported FROM node %T", node)
+	}
+}
+
+// checkUniqueQualifiers rejects two sources that would answer to the same name.
+// Without this check a qualified reference could match either source.
+func checkUniqueQualifiers(sources []Source) error {
+	seen := make(map[string]struct{}, len(sources))
+	for _, source := range sources {
+		key := strings.ToLower(source.Qualifier())
+		if _, exists := seen[key]; exists {
+			return &sqlparse.Error{
+				Code:    sqlparse.CodeDuplicateAlias,
+				Message: fmt.Sprintf("Table name or alias %q is used more than once; give each table a unique alias.", source.Qualifier()),
+				Line:    source.Pos.Line,
+				Column:  source.Pos.Column,
+			}
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
 }
 
 func resolveProjection(items []sqlparse.SelectItem, sources []Source) ([]OutputColumn, error) {
@@ -150,7 +249,7 @@ func expandStar(star *sqlparse.Star, sources []Source) ([]OutputColumn, error) {
 				Resolved: &sqlparse.ResolvedColumn{
 					Source: source.Table,
 					Column: column,
-					Index:  index,
+					Index:  source.Offset + index,
 				},
 			}
 			output = append(output, OutputColumn{Name: column.Name, Type: column.Type, Expr: ref})
@@ -200,9 +299,9 @@ func resolveOrderBy(items []sqlparse.OrderItem, sources []Source, output []Outpu
 	return items, nil
 }
 
-// checkPredicate requires a WHERE clause to be boolean. A NULL predicate is
-// allowed and behaves as unknown, so no row matches it.
-func checkPredicate(expr sqlparse.Expression) error {
+// checkPredicate requires a WHERE or ON clause to be boolean. A NULL predicate
+// is allowed and behaves as unknown, so no row matches it.
+func checkPredicate(expr sqlparse.Expression, clause string) error {
 	typ, err := eval.Infer(expr)
 	if err != nil {
 		return err
@@ -210,7 +309,7 @@ func checkPredicate(expr sqlparse.Expression) error {
 	if typ != catalog.TypeBoolean && typ != catalog.TypeNull {
 		return &eval.Error{
 			Code:    eval.CodeTypeError,
-			Message: fmt.Sprintf("WHERE requires a boolean predicate, found %s.", typ),
+			Message: fmt.Sprintf("%s requires a boolean predicate, found %s.", clause, typ),
 			Line:    expr.Position().Line,
 			Column:  expr.Position().Column,
 		}
@@ -288,7 +387,7 @@ func bindColumn(sources []Source, ref *sqlparse.ColumnRef) (*sqlparse.ResolvedCo
 		if !ok {
 			return nil, unknownColumn(ref, []Source{source})
 		}
-		return &sqlparse.ResolvedColumn{Source: source.Table, Column: column, Index: index}, nil
+		return &sqlparse.ResolvedColumn{Source: source.Table, Column: column, Index: source.Offset + index}, nil
 	}
 
 	matches := make([]columnMatch, 0, len(sources))
@@ -305,7 +404,7 @@ func bindColumn(sources []Source, ref *sqlparse.ColumnRef) (*sqlparse.ResolvedCo
 		return &sqlparse.ResolvedColumn{
 			Source: matches[0].source.Table,
 			Column: matches[0].column,
-			Index:  matches[0].index,
+			Index:  matches[0].source.Offset + matches[0].index,
 		}, nil
 	default:
 		return nil, ambiguousColumn(ref, matches)

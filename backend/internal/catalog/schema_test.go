@@ -179,3 +179,65 @@ func TestSchemaAllowsDuplicateColumnNames(t *testing.T) {
 		t.Error("duplicate columns share an identifier")
 	}
 }
+
+func TestJoinSchemaConcatenatesColumnsAndKeepsDuplicates(t *testing.T) {
+	left, err := NewSchema(
+		ColumnDef{Name: "id", Type: TypeInteger, Nullability: NullabilityNotNull},
+		ColumnDef{Name: "name", Type: TypeText, Nullability: NullabilityNotNull},
+	)
+	if err != nil {
+		t.Fatalf("left schema: %v", err)
+	}
+	right, err := NewSchema(
+		ColumnDef{Name: "id", Type: TypeInteger, Nullability: NullabilityNotNull},
+		ColumnDef{Name: "budget", Type: TypeDecimal, Nullability: NullabilityNullable},
+	)
+	if err != nil {
+		t.Fatalf("right schema: %v", err)
+	}
+
+	joined, err := JoinSchema(left, right, false)
+	if err != nil {
+		t.Fatalf("JoinSchema: %v", err)
+	}
+
+	if got := joined.Names(); !reflect.DeepEqual(got, []string{"id", "name", "id", "budget"}) {
+		t.Errorf("names = %v, want [id name id budget]", got)
+	}
+	for position, want := range []ColumnID{"c1", "c2", "c3", "c4"} {
+		if got := joined.ColumnAt(position).ID; got != want {
+			t.Errorf("ColumnAt(%d).ID = %q, want %q", position, got, want)
+		}
+	}
+	if got := joined.ColumnAt(2).Nullability; got != NullabilityNotNull {
+		t.Errorf("right id nullability = %q, want not_null for an inner join", got)
+	}
+}
+
+func TestJoinSchemaMakesRightSideNullableForLeftJoin(t *testing.T) {
+	left, err := NewSchema(ColumnDef{Name: "id", Type: TypeInteger, Nullability: NullabilityNotNull})
+	if err != nil {
+		t.Fatalf("left schema: %v", err)
+	}
+	right, err := NewSchema(
+		ColumnDef{Name: "id", Type: TypeInteger, Nullability: NullabilityNotNull},
+		ColumnDef{Name: "label", Type: TypeText, Nullability: NullabilityNotNull},
+	)
+	if err != nil {
+		t.Fatalf("right schema: %v", err)
+	}
+
+	joined, err := JoinSchema(left, right, true)
+	if err != nil {
+		t.Fatalf("JoinSchema: %v", err)
+	}
+
+	if got := joined.ColumnAt(0).Nullability; got != NullabilityNotNull {
+		t.Errorf("left id nullability = %q, want not_null", got)
+	}
+	for position := 1; position < joined.Len(); position++ {
+		if got := joined.ColumnAt(position).Nullability; got != NullabilityNullable {
+			t.Errorf("right column %d nullability = %q, want nullable", position, got)
+		}
+	}
+}

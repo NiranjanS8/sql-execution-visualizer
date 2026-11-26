@@ -6,7 +6,7 @@ This table is the contract. It is updated in the same change that implements a f
 
 ## Status
 
-Phase 8 implements parsing, name resolution, static type checking, expression evaluation, logical planning, the pull-based operators that run a single-table query (scan, filter, sort, project, and limit), per-run execution metrics, and a synchronous HTTP endpoint that returns the rows together with the trace. A supported statement is turned into a validated structure whose output columns carry inferred types, then into an inspectable plan that executes end to end while the recorder captures stable IDs, durations, row counts, statuses, and bounded samples. Instrumentation does not change the result rows. `POST /api/v1/queries` enforces SQL length, execution time, and result-row budgets; exceeding one fails loudly. Unsupported syntax is rejected at parse time, before any name is resolved.
+Phase 10 implements parsing, name resolution, static type checking, expression evaluation, logical planning, the pull-based operators that run a query (scan, join, filter, sort, project, and limit), per-run execution metrics, and a synchronous HTTP endpoint that returns the rows together with the trace. A supported statement is turned into a validated structure whose output columns carry inferred types, then into an inspectable plan that executes end to end while the recorder captures stable IDs, durations, row counts, statuses, and bounded samples. Instrumentation does not change the result rows. `POST /api/v1/queries` enforces SQL length, execution time, and result-row budgets; exceeding one fails loudly. Unsupported syntax is rejected at parse time, before any name is resolved.
 
 ## Supported now
 
@@ -14,7 +14,8 @@ Phase 8 implements parsing, name resolution, static type checking, expression ev
 | --- | --- | --- |
 | Projection | `SELECT a, b`, `SELECT *`, `SELECT t.*` | `*` expands in schema order |
 | Aliases | `SELECT a AS x`, `SELECT a x`, `FROM t AS u` | Output aliases are optional; duplicate output names are allowed |
-| Source | `FROM one_table` | Single table only until Phase 10 |
+| Source | `FROM table [alias]` | One or more tables, connected by joins |
+| Joins | `[INNER] JOIN t ON pred`, `LEFT [OUTER] JOIN t ON pred` | Left-associative; `ON` is required and must be boolean |
 | Qualified names | `t.col` | One qualifier; must be the table name or its alias |
 | Literals | `'text'`, `42`, `3.5`, `TRUE`, `FALSE`, `NULL` | Single quotes escape as `''` |
 | Comparison | `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=` | `NULL` compares to nothing; use `IS NULL` |
@@ -36,7 +37,11 @@ A result column is named, in order of preference:
 2. the source column's canonical name, for a plain column reference;
 3. `expr_N`, where `N` is the 1-based position in the projection.
 
-Two columns may share a name. They stay distinguishable by position; the API returns columns in order.
+Two columns may share a name. They stay distinguishable by position; the API returns columns in order. A join preserves both sides' names, so `id` can appear twice in one result.
+
+### Qualifiers and ambiguity
+
+A qualifier must be the table name or its alias, and an alias hides the table name. Each source in the `FROM` tree needs a unique qualifier; reusing one is `duplicate_alias`. A bare column name resolves only when exactly one source has it. When two sources share a column name, as joined tables often do, the reference must be qualified or it is `ambiguous_column`.
 
 ### Identifier rules
 
@@ -52,7 +57,7 @@ These are rejected with `unsupported_syntax`, not approximated:
 - `GROUP BY`, `HAVING`, and aggregate functions
 - `DISTINCT`
 - `UNION`, `INTERSECT`, `EXCEPT`
-- Joins (until Phase 10)
+- `RIGHT`, `FULL`, `CROSS`, and `NATURAL` joins, comma joins, and joins without `ON`
 - `IN`, `BETWEEN`, `LIKE`, `ILIKE`
 - `CASE` expressions and `CAST`
 - `OFFSET`, `FETCH`, `LIMIT n, m`, and `NULLS FIRST`/`NULLS LAST`
@@ -64,7 +69,7 @@ These are rejected with `unsupported_syntax`, not approximated:
 
 ## Semantics
 
-Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](decisions/0005-expression-semantics.md), and [ADR 0006](decisions/0006-execution-operators.md), and covered by tests.
+Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](decisions/0005-expression-semantics.md), [ADR 0006](decisions/0006-execution-operators.md), and [ADR 0011](decisions/0011-joins.md), and covered by tests.
 
 ### Types and coercion
 
@@ -97,6 +102,16 @@ Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](deci
 - Text comparison is byte-wise and case-sensitive: `'B' < 'a'` is true.
 - `WHERE` must be boolean. A `NULL` predicate is allowed and matches no rows. Output columns carry their inferred type.
 
+### Joins
+
+- `INNER JOIN` emits one row for every pair whose `ON` predicate is `TRUE`.
+- `LEFT [OUTER] JOIN` also emits one row for every left row with no match; the right side is extended with `NULL`.
+- An `ON` predicate that is `FALSE` or `NULL` is not a match. It must be boolean, just like `WHERE`.
+- Rows are concatenated left first, right second. Duplicate column names are preserved and remain addressable by position and by column ID.
+- A `LEFT JOIN` makes every right-hand column nullable, because an unmatched left row is extended with `NULL`.
+- Joins are left-associative: `a JOIN b ... JOIN c ...` joins `a` with `b` first, then joins the result with `c`. Each `ON` may reference only the sources in its own subtree, so a later table cannot be referenced earlier.
+- The executor uses a nested-loop join: the right input is materialized once, then each left row is matched against it. Cost is proportional to `left rows × right rows`; there are no indexes and no join reordering.
+
 ### Ordering and limiting
 
 - `ORDER BY` evaluates each term against the source row, so it can only reference source columns, not output aliases or positions. The planner places sorting before projection, so ordering by a column that is not selected still works.
@@ -112,6 +127,7 @@ Open questions:
 | --- | --- |
 | Whether an empty result is distinguishable from a zero-row result | Resolved in Phase 5 — a result is its schema plus zero or more rows; there is no separate empty state |
 | Whether `decimal` becomes exact arithmetic | Deferred; binary64 is accepted debt (ADR 0005) |
+| Whether joins are reordered or indexed | Deferred; left-deep nested loop is accepted for now (ADR 0011) |
 
 ## Reading errors
 
@@ -134,10 +150,11 @@ Errors carry a stable `code` and a 1-based line and column where the parser, val
 | `unknown_table` | `internal/validate` | The `FROM` table, or a qualifier, does not resolve. |
 | `unknown_column` | `internal/validate` | A column reference does not resolve. |
 | `ambiguous_column` | `internal/validate` | A column reference matches more than one source. |
-| `type_error` | `internal/eval`, `internal/validate`, `internal/execution` | An operator cannot accept its operand types, `WHERE` is not boolean, or `ORDER BY` is boolean. |
+| `duplicate_alias` | `internal/validate` | Two sources in the `FROM` tree share a table name or alias. |
+| `type_error` | `internal/eval`, `internal/validate`, `internal/execution` | An operator cannot accept its operand types, `WHERE` or `ON` is not boolean, or `ORDER BY` is boolean. |
 | `execution_error` | `internal/eval` | Evaluation failed: division by zero, numeric overflow, or an unbound column. |
 | `timeout` | `internal/query` | Execution exceeded the configured deadline. Operators return `context.Canceled`/`context.DeadlineExceeded` unchanged so the query layer can classify it. |
 | `cancelled` | `internal/query` | The client cancelled the request. |
 | `result_limit_exceeded` | `internal/query` | The query produced more rows than the configured result limit. |
 
-A single-table query cannot produce `ambiguous_column`: table schemas reject duplicate column names. The resolver already handles multiple sources, so the check is in place for Phase 10.
+A single-table query cannot produce `ambiguous_column` or `duplicate_alias`; both checks exist for joined queries, where two sources can share a column name or a qualifier.

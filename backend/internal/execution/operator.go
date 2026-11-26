@@ -1,18 +1,20 @@
 // Package execution implements the pull-based operators that run a validated
-// single-table query.
+// query.
 //
 // Operators compose: each one asks its input for one row at a time, so scan,
-// filter, projection, and limit stream and hold at most one row. Sort is the
-// exception: ordering requires every input row, so it materializes its input.
-// That cost is bounded by the size of the scanned table, not by the query.
+// filter, projection, and limit stream and hold at most one row. Sort and join
+// are the exceptions: ordering requires every input row, and the nested-loop
+// join materializes its right input once so each left row can be matched against
+// it. Those costs are bounded by the scanned table sizes, not by the query.
 //
 // Cancellation flows through context.Context. Every operator checks the context
-// before producing a row, and sort also checks while it materializes its input.
-// A cancelled operator returns context.Canceled or context.DeadlineExceeded
+// before producing a row, and sort and join also check while they materialize an
+// input. A cancelled operator returns context.Canceled or context.DeadlineExceeded
 // unchanged so the caller can classify it.
 //
 // Operators never mutate rows. Rows returned by scan and filter are the table's
-// own slices; callers must treat them as read-only.
+// own slices; callers must treat them as read-only. Join concatenates rows into
+// a new slice, left columns first, right columns second.
 package execution
 
 import (

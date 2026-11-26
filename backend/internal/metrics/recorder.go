@@ -34,8 +34,8 @@ type nodeState struct {
 	planNode planner.Node
 	parent   *nodeState
 	children []*nodeState
+	inputs   []*inputState
 
-	rowsIn   int64
 	rowsOut  int64
 	duration time.Duration
 
@@ -43,8 +43,14 @@ type nodeState struct {
 	status  Status
 	err     error
 
-	input  []catalog.Row
 	output []catalog.Row
+}
+
+// inputState records one input stream of an operator.
+type inputState struct {
+	nodeID string
+	rows   int64
+	sample []catalog.Row
 }
 
 type frame struct {
@@ -139,27 +145,24 @@ func (r *Recorder) assign(node planner.Node, parent *nodeState) *nodeState {
 	r.order = append(r.order, state)
 
 	for _, child := range node.Children() {
-		state.children = append(state.children, r.assign(child, state))
+		childState := r.assign(child, state)
+		state.children = append(state.children, childState)
+		state.inputs = append(state.inputs, &inputState{nodeID: childState.id})
 	}
 	return state
 }
 
 func (r *Recorder) build(state *nodeState) (execution.Operator, error) {
-	children := state.children
-	if len(children) > 1 {
-		return nil, fmt.Errorf("metrics: node %s has %d inputs; only one is supported", state.id, len(children))
-	}
-
-	var input execution.Operator
-	if len(children) == 1 {
-		child, err := r.build(children[0])
+	inputs := make([]execution.Operator, len(state.children))
+	for i, child := range state.children {
+		built, err := r.build(child)
 		if err != nil {
 			return nil, err
 		}
-		input = &inputTap{run: r, state: state, input: child}
+		inputs[i] = &inputTap{run: r, input: state.inputs[i], child: built}
 	}
 
-	physical, err := planner.BuildOperator(state.planNode, input)
+	physical, err := planner.BuildOperator(state.planNode, inputs...)
 	if err != nil {
 		return nil, err
 	}
@@ -227,14 +230,22 @@ func (s *nodeState) terminal() bool {
 	}
 }
 
-func (s *nodeState) captureInput(row catalog.Row, opts Options) {
+func (s *inputState) capture(row catalog.Row, opts Options) {
 	if opts.SampleLimit <= 0 || !opts.CaptureInput {
 		return
 	}
-	if len(s.input) >= opts.SampleLimit {
+	if len(s.sample) >= opts.SampleLimit {
 		return
 	}
-	s.input = append(s.input, copyRow(row))
+	s.sample = append(s.sample, copyRow(row))
+}
+
+func (s *nodeState) totalRowsIn() int64 {
+	var total int64
+	for _, input := range s.inputs {
+		total += input.rows
+	}
+	return total
 }
 
 func (s *nodeState) captureOutput(row catalog.Row, opts Options) {
@@ -253,19 +264,29 @@ func (s *nodeState) snapshot() Node {
 		Kind:     s.planNode.Kind(),
 		Label:    s.planNode.Describe(),
 		Schema:   s.planNode.Schema().Columns(),
-		RowsIn:   s.rowsIn,
+		RowsIn:   s.totalRowsIn(),
 		RowsOut:  s.rowsOut,
 		Duration: s.duration,
 		Status:   s.status,
 		Children: make([]string, len(s.children)),
-		Input: Sample{
-			Rows:      copyRows(s.input),
-			Truncated: s.rowsIn > int64(len(s.input)),
-		},
+		Inputs:   make([]NodeInput, len(s.inputs)),
 		Output: Sample{
 			Rows:      copyRows(s.output),
 			Truncated: s.rowsOut > int64(len(s.output)),
 		},
+	}
+	for i, input := range s.inputs {
+		node.Inputs[i] = NodeInput{
+			NodeID: input.nodeID,
+			Rows:   input.rows,
+			Sample: Sample{
+				Rows:      copyRows(input.sample),
+				Truncated: input.rows > int64(len(input.sample)),
+			},
+		}
+	}
+	if len(node.Inputs) > 0 {
+		node.Input = node.Inputs[0].Sample
 	}
 	if s.parent != nil {
 		node.ParentID = s.parent.id
@@ -307,17 +328,17 @@ func failureStatus(err error) Status {
 
 type inputTap struct {
 	run   *Recorder
-	state *nodeState
-	input execution.Operator
+	input *inputState
+	child execution.Operator
 }
 
-func (t *inputTap) Schema() catalog.Schema { return t.input.Schema() }
+func (t *inputTap) Schema() catalog.Schema { return t.child.Schema() }
 
 func (t *inputTap) Next(ctx context.Context) (catalog.Row, error) {
-	row, err := t.input.Next(ctx)
+	row, err := t.child.Next(ctx)
 	if err == nil {
-		t.state.rowsIn++
-		t.state.captureInput(row, t.run.opts)
+		t.input.rows++
+		t.input.capture(row, t.run.opts)
 	}
 	return row, err
 }

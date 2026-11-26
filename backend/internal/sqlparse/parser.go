@@ -112,7 +112,7 @@ func (p *parser) parseSelect() (*Select, error) {
 	}
 	p.advance()
 
-	from, err := p.parseTableRef()
+	from, err := p.parseFrom()
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +248,75 @@ func (p *parser) parseAlias() (string, error) {
 	return tok.text, nil
 }
 
-func (p *parser) parseTableRef() (TableRef, error) {
+// parseFrom parses a table reference followed by zero or more joins. Joins are
+// left-associative, so the result is a left-deep tree.
+func (p *parser) parseFrom() (FromNode, error) {
+	table, err := p.parseTableRef("FROM")
+	if err != nil {
+		return nil, err
+	}
+	var left FromNode = &table
+
+	for {
+		switch {
+		case p.checkKeyword("JOIN"):
+			p.advance()
+			left, err = p.parseJoin(left, JoinInner)
+		case p.checkKeyword("INNER"):
+			p.advance()
+			if _, err := p.expectKeyword("JOIN"); err != nil {
+				return nil, err
+			}
+			left, err = p.parseJoin(left, JoinInner)
+		case p.checkKeyword("LEFT"):
+			p.advance()
+			p.matchKeyword("OUTER")
+			if _, err := p.expectKeyword("JOIN"); err != nil {
+				return nil, err
+			}
+			left, err = p.parseJoin(left, JoinLeft)
+		case p.checkKeyword("RIGHT"):
+			return nil, p.unsupported(p.current(), "RIGHT JOIN is not supported; use INNER JOIN or LEFT JOIN.")
+		case p.checkKeyword("FULL"):
+			return nil, p.unsupported(p.current(), "FULL JOIN is not supported; use INNER JOIN or LEFT JOIN.")
+		case p.checkKeyword("CROSS"):
+			return nil, p.unsupported(p.current(), "CROSS JOIN is not supported; use INNER JOIN with an ON condition.")
+		case p.checkKeyword("NATURAL"):
+			return nil, p.unsupported(p.current(), "NATURAL JOIN is not supported; write the join condition with ON.")
+		case p.current().kind == tokenComma:
+			return nil, p.unsupported(p.current(), "Comma joins are not supported; use JOIN ... ON.")
+		default:
+			return left, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (p *parser) parseJoin(left FromNode, kind JoinKind) (FromNode, error) {
+	right, err := p.parseTableRef("JOIN")
+	if err != nil {
+		return nil, err
+	}
+
+	if !p.checkKeyword("ON") {
+		tok := p.current()
+		return nil, errorAt(CodeParseError, tok.line, tok.column,
+			"Expected ON after the joined table, found %s.", tok.describe())
+	}
+	p.advance()
+
+	on, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+
+	return &Join{Kind: kind, Left: left, Right: &right, On: on, Pos: left.Position()}, nil
+}
+
+func (p *parser) parseTableRef(context string) (TableRef, error) {
 	tok := p.current()
 
 	if tok.kind == tokenLParen {
@@ -256,11 +324,11 @@ func (p *parser) parseTableRef() (TableRef, error) {
 			return TableRef{}, p.unsupported(tok, "Subqueries are not supported.")
 		}
 		return TableRef{}, errorAt(CodeParseError, tok.line, tok.column,
-			"Expected a table name after FROM, found %s.", tok.describe())
+			"Expected a table name after %s, found %s.", context, tok.describe())
 	}
 	if tok.kind != tokenIdentifier || (!tok.quoted && isReservedWord(tok.text)) {
 		return TableRef{}, errorAt(CodeParseError, tok.line, tok.column,
-			"Expected a table name after FROM, found %s.", tok.describe())
+			"Expected a table name after %s, found %s.", context, tok.describe())
 	}
 	p.advance()
 
@@ -599,8 +667,16 @@ func (p *parser) rejectUnsupportedClause() error {
 	}
 
 	switch strings.ToUpper(tok.text) {
-	case "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL":
-		return p.unsupported(tok, "Joins are not supported; query one table at a time.")
+	case "JOIN", "INNER", "LEFT":
+		return p.unsupported(tok, "A JOIN must appear directly after the FROM table or another join.")
+	case "RIGHT":
+		return p.unsupported(tok, "RIGHT JOIN is not supported; use INNER JOIN or LEFT JOIN.")
+	case "FULL":
+		return p.unsupported(tok, "FULL JOIN is not supported; use INNER JOIN or LEFT JOIN.")
+	case "CROSS":
+		return p.unsupported(tok, "CROSS JOIN is not supported; use INNER JOIN with an ON condition.")
+	case "NATURAL":
+		return p.unsupported(tok, "NATURAL JOIN is not supported; write the join condition with ON.")
 	case "GROUP":
 		return p.unsupported(tok, "GROUP BY is not supported.")
 	case "HAVING":

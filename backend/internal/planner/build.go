@@ -10,8 +10,9 @@ import (
 )
 
 // Build turns a validated query into a logical plan. The operator order is
-// Scan → Filter → Sort → Project → Limit:
+// From → Filter → Sort → Project → Limit:
 //
+//   - The FROM tree becomes scans and joins.
 //   - WHERE runs before sorting so the sort sees fewer rows.
 //   - ORDER BY resolves source columns, so sorting must run before projection.
 //   - Projection builds the result schema.
@@ -20,11 +21,14 @@ func Build(query *validate.Query) (*Plan, error) {
 	if query == nil {
 		return nil, fmt.Errorf("planner: query is nil")
 	}
-	if query.Source.Table == nil {
-		return nil, fmt.Errorf("planner: query has no source table")
+	if query.From == nil {
+		return nil, fmt.Errorf("planner: query has no FROM tree")
 	}
 
-	var node Node = NewScan(query.Source.Table)
+	node, err := buildFrom(query.From)
+	if err != nil {
+		return nil, err
+	}
 
 	if query.Where != nil {
 		node = NewFilter(node, query.Where)
@@ -63,6 +67,34 @@ func Build(query *validate.Query) (*Plan, error) {
 	return plan, nil
 }
 
+func buildFrom(from *validate.From) (Node, error) {
+	if from == nil {
+		return nil, fmt.Errorf("planner: FROM node is nil")
+	}
+
+	switch from.Kind {
+	case validate.FromTable:
+		if from.Source.Table == nil {
+			return nil, fmt.Errorf("planner: FROM table has no table")
+		}
+		return NewScan(from.Source.Table), nil
+
+	case validate.FromJoin:
+		left, err := buildFrom(from.Left)
+		if err != nil {
+			return nil, err
+		}
+		right, err := buildFrom(from.Right)
+		if err != nil {
+			return nil, err
+		}
+		return NewJoin(left, right, from.JoinKind, from.On)
+
+	default:
+		return nil, fmt.Errorf("planner: unknown FROM kind %q", from.Kind)
+	}
+}
+
 // Validate checks the structural invariants a plan must satisfy before it is
 // executed: every input exists, every schema is well formed, and each node's
 // configuration matches its schema. It is a programming-error check, not a
@@ -89,11 +121,30 @@ func validateNode(node Node) error {
 		}
 		return nil
 
+	case *Join:
+		if err := validateNode(n.Left); err != nil {
+			return err
+		}
+		if err := validateNode(n.Right); err != nil {
+			return err
+		}
+		if n.JoinKind != sqlparse.JoinInner && n.JoinKind != sqlparse.JoinLeft {
+			return fmt.Errorf("planner: unsupported join kind %q", n.JoinKind)
+		}
+		if err := validatePredicate(n.Predicate, "join"); err != nil {
+			return err
+		}
+		want := n.Left.Schema().Len() + n.Right.Schema().Len()
+		if n.Schema().Len() != want {
+			return fmt.Errorf("planner: join schema has %d columns, want %d", n.Schema().Len(), want)
+		}
+		return nil
+
 	case *Filter:
 		if err := validateNode(n.Input); err != nil {
 			return err
 		}
-		return validatePredicate(n.Predicate)
+		return validatePredicate(n.Predicate, "filter")
 
 	case *Sort:
 		if err := validateNode(n.Input); err != nil {
@@ -146,16 +197,16 @@ func validateNode(node Node) error {
 	}
 }
 
-func validatePredicate(predicate sqlparse.Expression) error {
+func validatePredicate(predicate sqlparse.Expression, operator string) error {
 	if predicate == nil {
-		return fmt.Errorf("planner: filter has no predicate")
+		return fmt.Errorf("planner: %s has no predicate", operator)
 	}
 	typ, err := eval.Infer(predicate)
 	if err != nil {
-		return fmt.Errorf("planner: filter predicate: %w", err)
+		return fmt.Errorf("planner: %s predicate: %w", operator, err)
 	}
 	if typ != catalog.TypeBoolean && typ != catalog.TypeNull {
-		return fmt.Errorf("planner: filter predicate is %s, want boolean", typ)
+		return fmt.Errorf("planner: %s predicate is %s, want boolean", operator, typ)
 	}
 	return nil
 }

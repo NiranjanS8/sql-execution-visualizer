@@ -18,40 +18,47 @@ func BuildOperators(plan *Plan) (execution.Operator, error) {
 
 func buildOperatorTree(node Node) (execution.Operator, error) {
 	children := node.Children()
-	if len(children) > 1 {
-		return nil, fmt.Errorf("planner: node %s has %d inputs; only one is supported", node.Kind(), len(children))
-	}
+	inputs := make([]execution.Operator, len(children))
 
-	var input execution.Operator
-	if len(children) == 1 {
-		child, err := buildOperatorTree(children[0])
+	for i, child := range children {
+		built, err := buildOperatorTree(child)
 		if err != nil {
 			return nil, err
 		}
-		input = child
+		inputs[i] = built
 	}
 
-	return BuildOperator(node, input)
+	return BuildOperator(node, inputs...)
 }
 
-// BuildOperator maps one logical node to its physical operator. input is the
-// already-built child operator; Scan ignores it, and every other node requires
-// it. Instrumentation calls this function per node so the logical-to-physical
-// mapping lives in exactly one place.
-func BuildOperator(node Node, input execution.Operator) (execution.Operator, error) {
+// BuildOperator maps one logical node to its physical operator. inputs are the
+// already-built child operators in data-flow order; Scan ignores them, a join
+// requires two, and every other node requires one. Instrumentation calls this
+// function per node so the logical-to-physical mapping lives in exactly one
+// place.
+func BuildOperator(node Node, inputs ...execution.Operator) (execution.Operator, error) {
 	switch n := node.(type) {
 	case *Scan:
 		return execution.NewScan(n.Table), nil
 
+	case *Join:
+		left, right, err := twoInputs(node, inputs)
+		if err != nil {
+			return nil, err
+		}
+		return execution.NewJoin(left, right, n.JoinKind, n.Predicate)
+
 	case *Filter:
-		if input == nil {
-			return nil, fmt.Errorf("planner: filter has no input")
+		input, err := oneInput(node, inputs)
+		if err != nil {
+			return nil, err
 		}
 		return execution.NewFilter(input, n.Predicate), nil
 
 	case *Sort:
-		if input == nil {
-			return nil, fmt.Errorf("planner: sort has no input")
+		input, err := oneInput(node, inputs)
+		if err != nil {
+			return nil, err
 		}
 		terms := make([]execution.SortTerm, len(n.Terms))
 		for i, term := range n.Terms {
@@ -60,8 +67,9 @@ func BuildOperator(node Node, input execution.Operator) (execution.Operator, err
 		return execution.NewSort(input, terms)
 
 	case *Project:
-		if input == nil {
-			return nil, fmt.Errorf("planner: project has no input")
+		input, err := oneInput(node, inputs)
+		if err != nil {
+			return nil, err
 		}
 		projections := make([]execution.Projection, len(n.Columns))
 		for i, column := range n.Columns {
@@ -74,12 +82,27 @@ func BuildOperator(node Node, input execution.Operator) (execution.Operator, err
 		return execution.NewProject(input, projections)
 
 	case *Limit:
-		if input == nil {
-			return nil, fmt.Errorf("planner: limit has no input")
+		input, err := oneInput(node, inputs)
+		if err != nil {
+			return nil, err
 		}
 		return execution.NewLimit(input, n.Count)
 
 	default:
 		return nil, fmt.Errorf("planner: unknown plan node %T", node)
 	}
+}
+
+func oneInput(node Node, inputs []execution.Operator) (execution.Operator, error) {
+	if len(inputs) != 1 || inputs[0] == nil {
+		return nil, fmt.Errorf("planner: %s has no input", node.Kind())
+	}
+	return inputs[0], nil
+}
+
+func twoInputs(node Node, inputs []execution.Operator) (execution.Operator, execution.Operator, error) {
+	if len(inputs) != 2 || inputs[0] == nil || inputs[1] == nil {
+		return nil, nil, fmt.Errorf("planner: %s requires two inputs", node.Kind())
+	}
+	return inputs[0], inputs[1], nil
 }

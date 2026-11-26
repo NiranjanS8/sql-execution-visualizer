@@ -100,7 +100,7 @@ Light is designed, not inverted: paper-toned canvas, pure white panels, and acce
 | `DataGrid` | data | Built — Phase 8 (shared by table preview and results) |
 | `ExecutionGraph` | feature | Built — Phase 9 (React Flow canvas, fit/reset, minimap above 12 nodes) |
 | `OperatorNode` | feature | Built — Phase 9 (custom React Flow node: icon, name, configuration, metrics, status) |
-| `OperatorInspector` | feature | Built — Phase 9 (metrics, configuration, schemas, bounded samples, errors) |
+| `OperatorInspector` | feature | Built — Phase 9, extended Phase 10 (metrics, configuration, schemas, per-input bounded samples, errors) |
 | `OperatorList` | feature | Built — Phase 9 (accessible alternative, backend pre-order with depth indentation) |
 | `QueryHistory` | feature | UI Phase G |
 | `SettingsDialog` | feature | UI Phase G |

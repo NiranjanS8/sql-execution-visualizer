@@ -3,7 +3,12 @@ import { AlertTriangle, CircleAlert } from "lucide-react";
 import { DataGrid } from "../../components/data/DataGrid";
 import { cn } from "../../lib/cn";
 import { formatCount, formatDuration } from "../../lib/format";
-import type { ExecutionNode, ExecutionSample, QueryColumn } from "../../types/query";
+import type {
+  ExecutionInput,
+  ExecutionNode,
+  ExecutionSample,
+  QueryColumn,
+} from "../../types/query";
 import { filteredOutPercent } from "./graph";
 import { configurationLabel, operatorAccent, operatorMeta, statusMeta } from "./operatorMeta";
 
@@ -34,6 +39,8 @@ export function OperatorInspector({ node }: OperatorInspectorProps) {
   const status = statusMeta(node.status);
   const accent = operatorAccent(node);
   const filtered = filteredOutPercent(node);
+  const inputs = inspectorInputs(node);
+  const inputLabels = labelInputs(inputs.length);
 
   return (
     <aside aria-label="Operator inspector" className="flex h-full min-h-0 flex-col bg-panel">
@@ -94,21 +101,31 @@ export function OperatorInspector({ node }: OperatorInspectorProps) {
             Schema
           </h4>
           <div className="mt-1.5 space-y-2">
-            <SchemaRow label="in" columns={node.input.columns} empty="No input columns." />
+            {inputs.map((input, index) => (
+              <SchemaRow
+                key={`in-${index}`}
+                label={inputLabels[index].schema}
+                columns={input.columns}
+                empty="No input columns."
+              />
+            ))}
             <SchemaRow label="out" columns={node.output.columns} empty="No output columns." />
           </div>
         </section>
 
-        <SampleSection
-          title="Input sample"
-          sample={node.input}
-          totalRows={node.kind === "scan" ? 0 : node.rowsIn}
-          emptyMessage={
-            node.kind === "scan"
-              ? "No input — this operator reads the table directly."
-              : "No rows entered this operator."
-          }
-        />
+        {inputs.map((input, index) => (
+          <SampleSection
+            key={`sample-${index}`}
+            title={inputLabels[index].sample}
+            sample={input}
+            totalRows={node.kind === "scan" ? 0 : input.rowsIn}
+            emptyMessage={
+              node.kind === "scan"
+                ? "No input — this operator reads the table directly."
+                : "No rows entered this operator."
+            }
+          />
+        ))}
         <SampleSection
           title="Output sample"
           sample={node.output}
@@ -118,6 +135,38 @@ export function OperatorInspector({ node }: OperatorInspectorProps) {
       </div>
     </aside>
   );
+}
+
+// A trace from before multi-input operators, or a scan, has no inputs array.
+// Fall back to the single legacy input so the inspector renders the same way.
+function inspectorInputs(node: ExecutionNode): ExecutionInput[] {
+  if (node.inputs && node.inputs.length > 0) {
+    return node.inputs;
+  }
+  return [
+    {
+      ...node.input,
+      nodeId: "",
+      rowsIn: node.kind === "scan" ? 0 : node.rowsIn,
+    },
+  ];
+}
+
+// A join reads two streams, so its samples are named by side. Unary operators
+// keep the plain "input" label.
+function labelInputs(count: number): { schema: string; sample: string }[] {
+  if (count <= 1) {
+    return [{ schema: "in", sample: "Input sample" }];
+  }
+  return Array.from({ length: count }, (_, index) => ({
+    schema: `in ${index + 1}`,
+    sample:
+      index === 0
+        ? "Left input sample"
+        : index === 1
+          ? "Right input sample"
+          : `Input ${index + 1} sample`,
+  }));
 }
 
 function Metric({ label, value }: { label: string; value: string }) {

@@ -16,9 +16,16 @@ export type ExecutionSample = {
   truncated: boolean;
 };
 
+// One input stream of an operator. A unary operator has one; a join has two,
+// left first. The sample is bounded exactly like an output sample.
+export type ExecutionInput = ExecutionSample & {
+  nodeId: string;
+  rowsIn: number;
+};
+
 export type ExecutionNode = {
   id: string;
-  kind: "scan" | "filter" | "sort" | "project" | "limit";
+  kind: "scan" | "join" | "filter" | "sort" | "project" | "limit";
   label: string;
   parentId?: string;
   children: string[];
@@ -28,6 +35,7 @@ export type ExecutionNode = {
   durationMs: number;
   status: string;
   error?: string;
+  inputs?: ExecutionInput[];
   input: ExecutionSample;
   output: ExecutionSample;
 };

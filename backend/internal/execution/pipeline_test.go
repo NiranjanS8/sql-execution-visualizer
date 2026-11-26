@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/NiranjanS8/sql-execution-visualizer/backend/internal/catalog"
@@ -60,7 +61,10 @@ func TestSingleTablePipeline(t *testing.T) {
 }
 
 func buildPipeline(query *validate.Query) (Operator, error) {
-	var op Operator = NewScan(query.Source.Table)
+	if query.From == nil || query.From.Kind != validate.FromTable {
+		return nil, fmt.Errorf("pipeline helper supports a single table")
+	}
+	var op Operator = NewScan(query.From.Source.Table)
 
 	if query.Where != nil {
 		op = NewFilter(op, query.Where)

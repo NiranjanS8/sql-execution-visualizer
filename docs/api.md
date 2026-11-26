@@ -44,7 +44,8 @@ Stable codes:
 | `unknown_table` | 400 | The `FROM` table or a qualifier does not resolve. |
 | `unknown_column` | 400 | A column reference does not resolve. |
 | `ambiguous_column` | 400 | A column reference matches more than one source. |
-| `type_error` | 400 | An operand type is invalid for its operator, or `WHERE`/`ORDER BY` has the wrong type. |
+| `duplicate_alias` | 400 | Two sources in the `FROM` tree share a table name or alias. |
+| `type_error` | 400 | An operand type is invalid for its operator, or `WHERE`, `ON`, or `ORDER BY` has the wrong type. |
 | `execution_error` | 422 | Evaluation failed at row time: division by zero, numeric overflow, or an unbound column. |
 | `result_limit_exceeded` | 422 | The query produced more rows than the result limit. |
 | `timeout` | 408 | Execution exceeded the configured deadline. |
@@ -204,7 +205,7 @@ Runs one supported `SELECT` against one dataset and returns the result rows toge
 
 `datasetId` scopes the catalog: the SQL resolves only against that dataset's tables. `sql` must be a single `SELECT` in the subset described by [sql-support.md](sql-support.md).
 
-The example below runs against the built-in `samples` dataset, whose `employees` table has columns `id`, `name`, `department`, `salary`, `hire_date`, and `manager_id`. Durations are illustrative.
+The example below runs against the built-in `samples` dataset, whose `employees` table has columns `id`, `name`, `salary`, `dept_id`, and `active`. Durations are illustrative.
 
 ```json
 {
@@ -239,6 +240,22 @@ The example below runs against the built-in `samples` dataset, whose `employees`
         "rowsOut": 3,
         "durationMs": 0.02,
         "status": "completed",
+        "inputs": [
+          {
+            "nodeId": "n2",
+            "rowsIn": 3,
+            "columns": [
+              { "id": "c1", "name": "name", "type": "text" },
+              { "id": "c2", "name": "salary", "type": "integer" }
+            ],
+            "rows": [
+              ["Ada Lovelace", "145000"],
+              ["Grace Hopper", "132000"],
+              ["Alan Turing", "151000"]
+            ],
+            "truncated": false
+          }
+        ],
         "input": {
           "columns": [
             { "id": "c1", "name": "name", "type": "text" },
@@ -278,19 +295,37 @@ The example below runs against the built-in `samples` dataset, whose `employees`
         "rowsOut": 3,
         "durationMs": 0.02,
         "status": "completed",
+        "inputs": [
+          {
+            "nodeId": "n3",
+            "rowsIn": 3,
+            "columns": [
+              { "id": "c1", "name": "id", "type": "integer" },
+              { "id": "c2", "name": "name", "type": "text" },
+              { "id": "c3", "name": "salary", "type": "integer" },
+              { "id": "c4", "name": "dept_id", "type": "integer" },
+              { "id": "c5", "name": "active", "type": "boolean" }
+            ],
+            "rows": [
+              ["1", "Ada Lovelace", "145000", "10", true],
+              ["2", "Grace Hopper", "132000", "10", true],
+              ["3", "Alan Turing", "151000", "20", true]
+            ],
+            "truncated": false
+          }
+        ],
         "input": {
           "columns": [
             { "id": "c1", "name": "id", "type": "integer" },
             { "id": "c2", "name": "name", "type": "text" },
-            { "id": "c3", "name": "department", "type": "text" },
-            { "id": "c4", "name": "salary", "type": "integer" },
-            { "id": "c5", "name": "hire_date", "type": "text" },
-            { "id": "c6", "name": "manager_id", "type": "integer" }
+            { "id": "c3", "name": "salary", "type": "integer" },
+            { "id": "c4", "name": "dept_id", "type": "integer" },
+            { "id": "c5", "name": "active", "type": "boolean" }
           ],
           "rows": [
-            ["1", "Ada Lovelace", "Engineering", "145000", "2019-03-04", null],
-            ["2", "Grace Hopper", "Engineering", "132000", "2018-07-16", "1"],
-            ["3", "Alan Turing", "Research", "151000", "2017-01-09", "1"]
+            ["1", "Ada Lovelace", "145000", "10", true],
+            ["2", "Grace Hopper", "132000", "10", true],
+            ["3", "Alan Turing", "151000", "20", true]
           ],
           "truncated": false
         },
@@ -316,15 +351,15 @@ The example below runs against the built-in `samples` dataset, whose `employees`
         "columns": [
           { "id": "c1", "name": "id", "type": "integer" },
           { "id": "c2", "name": "name", "type": "text" },
-          { "id": "c3", "name": "department", "type": "text" },
-          { "id": "c4", "name": "salary", "type": "integer" },
-          { "id": "c5", "name": "hire_date", "type": "text" },
-          { "id": "c6", "name": "manager_id", "type": "integer" }
+          { "id": "c3", "name": "salary", "type": "integer" },
+          { "id": "c4", "name": "dept_id", "type": "integer" },
+          { "id": "c5", "name": "active", "type": "boolean" }
         ],
         "rowsIn": 0,
         "rowsOut": 3,
         "durationMs": 0.05,
         "status": "completed",
+        "inputs": [],
         "input": {
           "columns": [],
           "rows": [],
@@ -334,15 +369,14 @@ The example below runs against the built-in `samples` dataset, whose `employees`
           "columns": [
             { "id": "c1", "name": "id", "type": "integer" },
             { "id": "c2", "name": "name", "type": "text" },
-            { "id": "c3", "name": "department", "type": "text" },
-            { "id": "c4", "name": "salary", "type": "integer" },
-            { "id": "c5", "name": "hire_date", "type": "text" },
-            { "id": "c6", "name": "manager_id", "type": "integer" }
+            { "id": "c3", "name": "salary", "type": "integer" },
+            { "id": "c4", "name": "dept_id", "type": "integer" },
+            { "id": "c5", "name": "active", "type": "boolean" }
           ],
           "rows": [
-            ["1", "Ada Lovelace", "Engineering", "145000", "2019-03-04", null],
-            ["2", "Grace Hopper", "Engineering", "132000", "2018-07-16", "1"],
-            ["3", "Alan Turing", "Research", "151000", "2017-01-09", "1"]
+            ["1", "Ada Lovelace", "145000", "10", true],
+            ["2", "Grace Hopper", "132000", "10", true],
+            ["3", "Alan Turing", "151000", "20", true]
           ],
           "truncated": false
         }
@@ -374,18 +408,23 @@ Each execution node carries:
 | Field | Meaning |
 | --- | --- |
 | `id` | Stable per-run ID, `n1`…`nN` in pre-order from the root. |
-| `kind` | `scan`, `filter`, `sort`, `project`, or `limit`. |
-| `label` | Human-readable configuration, such as the projected columns or limit value. |
+| `kind` | `scan`, `join`, `filter`, `sort`, `project`, or `limit`. |
+| `label` | Human-readable configuration, such as the projected columns, limit value, or join condition. |
 | `parentId` | Present for every non-root node. |
-| `children` | Child node IDs in data-flow order. |
+| `children` | Child node IDs in data-flow order. A join has two, left first. |
 | `columns` | The schema of the rows the node emits. |
-| `rowsIn` / `rowsOut` | Rows successfully pulled from the child and returned to the parent. |
-| `durationMs` | Exclusive wall-clock time inside the node, excluding time waiting on its child. |
+| `rowsIn` / `rowsOut` | Rows successfully pulled from the inputs and returned to the parent. `rowsIn` is the sum across all inputs. |
+| `durationMs` | Exclusive wall-clock time inside the node, excluding time waiting on its children. |
 | `status` | `not_started`, `running`, `completed`, `stopped`, `failed`, or `cancelled`. |
 | `error` | Present when the node observed a failure. |
-| `input` / `output` | Bounded row samples, each with `columns`, `rows`, and `truncated`. |
+| `inputs` | One entry per input stream, in data-flow order. Each has `nodeId`, `rowsIn`, `columns`, `rows`, and `truncated`. A scan has none; a join has two, left first. |
+| `input` / `output` | Bounded row samples, each with `columns`, `rows`, and `truncated`. `input` mirrors the first entry of `inputs`, for consumers that only handle unary nodes. |
 
-A node's input sample uses its child's schema; a scan has no child, so its input columns are empty and its `rowsIn` is always `0`. A consumer must not present that `0` as a measured input count: there is no input to measure, so the UI shows `—` for a scan's input.
+An input sample uses the producing child's schema. A scan has no inputs, so its `inputs` is empty, its `input` columns are empty, and its `rowsIn` is always `0`. A consumer must not present that `0` as a measured input count: there is no input to measure, so the UI shows `—` for a scan's input.
+
+A join's output schema concatenates the left and right schemas. Duplicate names are preserved, and each column keeps a unique `id`, so a result can contain two columns named `id`. A `LEFT JOIN` marks the right-hand columns nullable in the validated schema, because unmatched rows are extended with `NULL`.
+
+For a dataset whose `employees.dept_id` references `departments.id`, the query `SELECT e.name, d.name FROM employees e JOIN departments d ON e.dept_id = d.id` adds one `join` node below the project. Its `children` are `["n3", "n4"]`; its `inputs` has two entries, with `n3` pulling 8 employee rows and `n4` pulling 4 department rows; `rowsIn` is 12 and `rowsOut` is 7. The join's `columns` has 9 entries — the 5 employee columns followed by the 4 department columns — so `id` and `name` each appear twice. The project above it selects one `name` from each side.
 
 `edges` describe the pull direction: `from` is the consumer (the parent that pulls) and `to` is the producer (the child that feeds it). This matches `parentId`/`children`. A graph that draws data flowing from producer to consumer must reverse the pair for display; the frontend does this in `frontend/src/features/execution-plan/graph.ts`. The wire contract stays in pull order so it describes execution rather than presentation.
 

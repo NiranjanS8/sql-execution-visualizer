@@ -30,20 +30,32 @@ type executionSampleDTO struct {
 	Truncated bool             `json:"truncated"`
 }
 
+// executionInputDTO is one input stream of an operator: the child that produced
+// it, the rows pulled, and a bounded sample. Columns describe the child's output
+// schema, so a join's two inputs can differ in shape.
+type executionInputDTO struct {
+	NodeID    string           `json:"nodeId"`
+	RowsIn    int64            `json:"rowsIn"`
+	Columns   []queryColumnDTO `json:"columns"`
+	Rows      [][]any          `json:"rows"`
+	Truncated bool             `json:"truncated"`
+}
+
 type executionNodeDTO struct {
-	ID         string             `json:"id"`
-	Kind       string             `json:"kind"`
-	Label      string             `json:"label"`
-	ParentID   string             `json:"parentId,omitempty"`
-	Children   []string           `json:"children"`
-	Columns    []queryColumnDTO   `json:"columns"`
-	RowsIn     int64              `json:"rowsIn"`
-	RowsOut    int64              `json:"rowsOut"`
-	DurationMS float64            `json:"durationMs"`
-	Status     string             `json:"status"`
-	Error      string             `json:"error,omitempty"`
-	Input      executionSampleDTO `json:"input"`
-	Output     executionSampleDTO `json:"output"`
+	ID         string              `json:"id"`
+	Kind       string              `json:"kind"`
+	Label      string              `json:"label"`
+	ParentID   string              `json:"parentId,omitempty"`
+	Children   []string            `json:"children"`
+	Columns    []queryColumnDTO    `json:"columns"`
+	RowsIn     int64               `json:"rowsIn"`
+	RowsOut    int64               `json:"rowsOut"`
+	DurationMS float64             `json:"durationMs"`
+	Status     string              `json:"status"`
+	Error      string              `json:"error,omitempty"`
+	Inputs     []executionInputDTO `json:"inputs"`
+	Input      executionSampleDTO  `json:"input"`
+	Output     executionSampleDTO  `json:"output"`
 }
 
 type executionEdgeDTO struct {
@@ -114,6 +126,17 @@ func executionTrace(trace metrics.Trace) executionTraceDTO {
 			inputColumns = schemas[node.Children[0]]
 		}
 
+		inputs := make([]executionInputDTO, len(node.Inputs))
+		for j, input := range node.Inputs {
+			inputs[j] = executionInputDTO{
+				NodeID:    input.NodeID,
+				RowsIn:    input.Rows,
+				Columns:   queryColumns(schemas[input.NodeID]),
+				Rows:      rowsOf(input.Sample.Rows),
+				Truncated: input.Sample.Truncated,
+			}
+		}
+
 		nodes[i] = executionNodeDTO{
 			ID:         node.ID,
 			Kind:       string(node.Kind),
@@ -126,6 +149,7 @@ func executionTrace(trace metrics.Trace) executionTraceDTO {
 			DurationMS: durationMillis(node.Duration),
 			Status:     string(node.Status),
 			Error:      node.Error,
+			Inputs:     inputs,
 			Input:      executionSample(node.Input, inputColumns),
 			Output:     executionSample(node.Output, node.Schema),
 		}

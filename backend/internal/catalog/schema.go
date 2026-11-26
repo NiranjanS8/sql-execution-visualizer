@@ -58,6 +58,36 @@ func NewResultSchema(defs ...ColumnDef) (Schema, error) {
 	return buildSchema(defs, validateResultColumn)
 }
 
+// JoinSchema builds the schema of a join's output: the left columns followed by
+// the right columns. Duplicate names are permitted, because both sides may
+// declare a column with the same name; column identifiers stay unique. A LEFT
+// JOIN makes every right column nullable, because an unmatched left row is
+// extended with NULLs.
+func JoinSchema(left, right Schema, rightNullable bool) (Schema, error) {
+	defs := make([]ColumnDef, 0, left.Len()+right.Len())
+
+	for _, column := range left.Columns() {
+		defs = append(defs, ColumnDef{
+			Name:        column.Name,
+			Type:        column.Type,
+			Nullability: column.Nullability,
+		})
+	}
+	for _, column := range right.Columns() {
+		nullability := column.Nullability
+		if rightNullable {
+			nullability = NullabilityNullable
+		}
+		defs = append(defs, ColumnDef{
+			Name:        column.Name,
+			Type:        column.Type,
+			Nullability: nullability,
+		})
+	}
+
+	return NewResultSchema(defs...)
+}
+
 func buildSchema(defs []ColumnDef, validate func(Column, int) error) (Schema, error) {
 	if len(defs) == 0 {
 		return Schema{}, invalid("columns", "schema must declare at least one column")

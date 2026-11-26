@@ -195,6 +195,8 @@ func TestRunQueryReportsStructuredErrors(t *testing.T) {
 		{name: "unknown column", sql: "SELECT nope FROM employees", wantStatus: http.StatusBadRequest, wantCode: "unknown_column"},
 		{name: "type", sql: "SELECT name FROM employees WHERE salary", wantStatus: http.StatusBadRequest, wantCode: "type_error"},
 		{name: "execution", sql: "SELECT salary / 0 FROM employees", wantStatus: http.StatusUnprocessableEntity, wantCode: "execution_error"},
+		{name: "ambiguous join column", sql: "SELECT id FROM employees e JOIN departments d ON e.dept_id = d.id", wantStatus: http.StatusBadRequest, wantCode: "ambiguous_column"},
+		{name: "duplicate alias", sql: "SELECT * FROM employees e JOIN departments e ON e.dept_id = e.id", wantStatus: http.StatusBadRequest, wantCode: "duplicate_alias"},
 	}
 
 	for _, test := range tests {
@@ -359,5 +361,104 @@ func TestRunQueryRejectsUnsupportedMethods(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Allow"); got != http.MethodPost {
 		t.Errorf("Allow = %q, want POST", got)
+	}
+}
+
+func TestRunQueryReturnsJoinRowsAndInputs(t *testing.T) {
+	recorder := doJSON(t, newQueryTestHandler(t, nil), queryRequestDTO{
+		DatasetID: "samples",
+		SQL: `
+			SELECT e.id, d.id, e.name, d.name
+			FROM employees e JOIN departments d ON e.dept_id = d.id
+			ORDER BY e.id
+		`,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+
+	body := decodeBody[queryResponseDTO](t, recorder)
+	if body.RowCount != 7 || len(body.Rows) != 7 {
+		t.Fatalf("rowCount = %d, rows = %d; want 7", body.RowCount, len(body.Rows))
+	}
+
+	if len(body.Columns) != 4 {
+		t.Fatalf("columns = %d, want 4", len(body.Columns))
+	}
+	if body.Columns[0].Name != "id" || body.Columns[1].Name != "id" {
+		t.Errorf("column names = %q, %q, want both id", body.Columns[0].Name, body.Columns[1].Name)
+	}
+	seen := map[string]bool{}
+	for _, column := range body.Columns {
+		if seen[column.ID] {
+			t.Errorf("duplicate column id %q", column.ID)
+		}
+		seen[column.ID] = true
+	}
+
+	if body.Rows[0][0] != "1" || body.Rows[0][1] != "10" {
+		t.Errorf("first row = %#v, want employee 1 in department 10", body.Rows[0])
+	}
+
+	var join *executionNodeDTO
+	for i := range body.Execution.Nodes {
+		if body.Execution.Nodes[i].Kind == "join" {
+			join = &body.Execution.Nodes[i]
+			break
+		}
+	}
+	if join == nil {
+		t.Fatal("execution has no join node")
+	}
+	if len(join.Children) != 2 {
+		t.Fatalf("join children = %d, want 2", len(join.Children))
+	}
+	if len(join.Inputs) != 2 {
+		t.Fatalf("join inputs = %d, want 2", len(join.Inputs))
+	}
+	if join.Inputs[0].NodeID != join.Children[0] || join.Inputs[1].NodeID != join.Children[1] {
+		t.Errorf("input ids = %q, %q, want the children", join.Inputs[0].NodeID, join.Inputs[1].NodeID)
+	}
+	if len(join.Inputs[0].Columns) != 5 {
+		t.Errorf("left input columns = %d, want 5", len(join.Inputs[0].Columns))
+	}
+	if len(join.Inputs[1].Columns) != 4 {
+		t.Errorf("right input columns = %d, want 4", len(join.Inputs[1].Columns))
+	}
+	if join.Inputs[0].RowsIn != 8 || join.Inputs[1].RowsIn != 4 {
+		t.Errorf("input rows = %d, %d; want 8, 4", join.Inputs[0].RowsIn, join.Inputs[1].RowsIn)
+	}
+	if join.RowsIn != 12 {
+		t.Errorf("join rowsIn = %d, want 12", join.RowsIn)
+	}
+	if len(join.Input.Columns) != 5 {
+		t.Errorf("legacy input columns = %d, want the first input's 5", len(join.Input.Columns))
+	}
+}
+
+func TestRunQueryLeftJoinEncodesNullExtension(t *testing.T) {
+	recorder := doJSON(t, newQueryTestHandler(t, nil), queryRequestDTO{
+		DatasetID: "samples",
+		SQL: `
+			SELECT e.name, d.name
+			FROM employees e LEFT JOIN departments d ON e.dept_id = d.id
+			ORDER BY e.id
+		`,
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+
+	body := decodeBody[queryResponseDTO](t, recorder)
+	if body.RowCount != 8 {
+		t.Fatalf("rowCount = %d, want 8", body.RowCount)
+	}
+
+	last := body.Rows[7]
+	if last[0] != "Barbara Liskov" {
+		t.Errorf("last employee = %#v, want Barbara Liskov", last[0])
+	}
+	if last[1] != nil {
+		t.Errorf("last department = %#v, want JSON null", last[1])
 	}
 }

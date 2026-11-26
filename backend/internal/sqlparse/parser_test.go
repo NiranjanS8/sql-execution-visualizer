@@ -43,6 +43,26 @@ func asBinary(t *testing.T, expr Expression) *Binary {
 	return binary
 }
 
+func asTable(t *testing.T, node FromNode) *TableRef {
+	t.Helper()
+
+	table, ok := node.(*TableRef)
+	if !ok {
+		t.Fatalf("FROM node = %T, want *TableRef", node)
+	}
+	return table
+}
+
+func asJoin(t *testing.T, node FromNode) *Join {
+	t.Helper()
+
+	join, ok := node.(*Join)
+	if !ok {
+		t.Fatalf("FROM node = %T, want *Join", node)
+	}
+	return join
+}
+
 func TestParseFullSelect(t *testing.T) {
 	stmt := mustParse(t, `
 		SELECT e.name AS employee, e.salary * 2, e.active
@@ -72,8 +92,9 @@ func TestParseFullSelect(t *testing.T) {
 		t.Errorf("second item op = %v, want multiply", product.Op)
 	}
 
-	if stmt.From.Name != "employees" || stmt.From.Alias != "e" {
-		t.Errorf("from = %+v, want employees as e", stmt.From)
+	table := asTable(t, stmt.From)
+	if table.Name != "employees" || table.Alias != "e" {
+		t.Errorf("from = %+v, want employees as e", table)
 	}
 
 	where := asBinary(t, stmt.Where)
@@ -113,6 +134,87 @@ func TestParseSelectStar(t *testing.T) {
 	star, ok = qualified.Items[0].Expr.(*Star)
 	if !ok || star.Table != "e" {
 		t.Errorf("item = %#v, want e.*", qualified.Items[0].Expr)
+	}
+}
+
+func TestParseInnerJoin(t *testing.T) {
+	stmt := mustParse(t, "SELECT * FROM employees e JOIN departments d ON e.department_id = d.id")
+
+	join := asJoin(t, stmt.From)
+	if join.Kind != JoinInner {
+		t.Errorf("kind = %q, want inner", join.Kind)
+	}
+	if left := asTable(t, join.Left); left.Name != "employees" || left.Alias != "e" {
+		t.Errorf("left = %+v, want employees as e", left)
+	}
+	if right := asTable(t, join.Right); right.Name != "departments" || right.Alias != "d" {
+		t.Errorf("right = %+v, want departments as d", right)
+	}
+	if join.On == nil {
+		t.Fatal("join has no ON predicate")
+	}
+	if op := asBinary(t, join.On).Op; op != OpEqual {
+		t.Errorf("ON op = %v, want equal", op)
+	}
+}
+
+func TestParseLeftJoin(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT * FROM employees e LEFT JOIN departments d ON e.department_id = d.id",
+		"SELECT * FROM employees e LEFT OUTER JOIN departments d ON e.department_id = d.id",
+	} {
+		join := asJoin(t, mustParse(t, sql).From)
+		if join.Kind != JoinLeft {
+			t.Errorf("%q: kind = %q, want left", sql, join.Kind)
+		}
+	}
+}
+
+func TestParseChainedJoinsAreLeftAssociative(t *testing.T) {
+	stmt := mustParse(t, `
+		SELECT * FROM a
+		INNER JOIN b ON a.id = b.a_id
+		LEFT JOIN c ON b.id = c.b_id
+	`)
+
+	outer := asJoin(t, stmt.From)
+	if outer.Kind != JoinLeft {
+		t.Errorf("outer kind = %q, want left", outer.Kind)
+	}
+	if right := asTable(t, outer.Right); right.Name != "c" {
+		t.Errorf("outer right = %q, want c", right.Name)
+	}
+
+	inner := asJoin(t, outer.Left)
+	if inner.Kind != JoinInner {
+		t.Errorf("inner kind = %q, want inner", inner.Kind)
+	}
+	if left := asTable(t, inner.Left); left.Name != "a" {
+		t.Errorf("inner left = %q, want a", left.Name)
+	}
+}
+
+func TestParseJoinOnUsesNormalPrecedence(t *testing.T) {
+	join := asJoin(t, mustParse(t, `
+		SELECT * FROM a JOIN b ON a.id = b.a_id AND a.active = TRUE
+	`).From)
+
+	on := asBinary(t, join.On)
+	if on.Op != OpAnd {
+		t.Fatalf("ON op = %v, want AND", on.Op)
+	}
+	if asBinary(t, on.Left).Op != OpEqual {
+		t.Error("AND should bind looser than equality")
+	}
+}
+
+func TestParseJoinWithoutOnFails(t *testing.T) {
+	err := parseFailure(t, "SELECT * FROM a JOIN b")
+	if err.Code != CodeParseError {
+		t.Errorf("code = %q, want parse_error", err.Code)
+	}
+	if !strings.Contains(err.Message, "Expected ON") {
+		t.Errorf("message = %q, want it to mention ON", err.Message)
 	}
 }
 
@@ -214,8 +316,8 @@ func TestParseComments(t *testing.T) {
 	if len(stmt.Items) != 1 {
 		t.Fatalf("items = %d, want 1", len(stmt.Items))
 	}
-	if stmt.From.Name != "employees" {
-		t.Errorf("from = %q, want employees", stmt.From.Name)
+	if table := asTable(t, stmt.From); table.Name != "employees" {
+		t.Errorf("from = %q, want employees", table.Name)
 	}
 }
 
@@ -230,16 +332,16 @@ func TestParseQuotedIdentifiers(t *testing.T) {
 	if !ok || second.Name != `a"b` {
 		t.Errorf("second item = %#v, want a\"b", stmt.Items[1].Expr)
 	}
-	if stmt.From.Name != "from" {
-		t.Errorf("from = %q, want a quoted from", stmt.From.Name)
+	if table := asTable(t, stmt.From); table.Name != "from" {
+		t.Errorf("from = %q, want a quoted from", table.Name)
 	}
 }
 
 func TestParseCaseInsensitiveKeywords(t *testing.T) {
 	stmt := mustParse(t, "select Name from Employees where Name is not null order by Name desc limit 1")
 
-	if stmt.From.Name != "Employees" {
-		t.Errorf("from = %q, want Employees", stmt.From.Name)
+	if table := asTable(t, stmt.From); table.Name != "Employees" {
+		t.Errorf("from = %q, want Employees", table.Name)
 	}
 	if len(stmt.OrderBy) != 1 || !stmt.OrderBy[0].Desc {
 		t.Errorf("order by = %+v, want one descending term", stmt.OrderBy)
@@ -251,8 +353,8 @@ func TestParseCaseInsensitiveKeywords(t *testing.T) {
 
 func TestParseTrailingSemicolon(t *testing.T) {
 	stmt := mustParse(t, "SELECT name FROM employees;")
-	if stmt.From.Name != "employees" {
-		t.Errorf("from = %q, want employees", stmt.From.Name)
+	if table := asTable(t, stmt.From); table.Name != "employees" {
+		t.Errorf("from = %q, want employees", table.Name)
 	}
 }
 
@@ -273,8 +375,8 @@ func TestParsePositions(t *testing.T) {
 	if stmt.Pos.Line != 1 || stmt.Pos.Column != 1 {
 		t.Errorf("statement position = %+v, want 1:1", stmt.Pos)
 	}
-	if stmt.From.Pos.Line != 2 || stmt.From.Pos.Column != 6 {
-		t.Errorf("FROM position = %+v, want line 2, column 6", stmt.From.Pos)
+	if from := asTable(t, stmt.From); from.Pos.Line != 2 || from.Pos.Column != 6 {
+		t.Errorf("FROM position = %+v, want line 2, column 6", from.Pos)
 	}
 }
 
@@ -338,7 +440,11 @@ func TestParseRejectsUnsupportedSyntax(t *testing.T) {
 		want string
 	}{
 		{"distinct", "SELECT DISTINCT a FROM t", "DISTINCT"},
-		{"join", "SELECT * FROM t JOIN u ON t.id = u.id", "Joins are not supported"},
+		{"right join", "SELECT * FROM t RIGHT JOIN u ON t.id = u.id", "RIGHT JOIN is not supported"},
+		{"full join", "SELECT * FROM t FULL JOIN u ON t.id = u.id", "FULL JOIN is not supported"},
+		{"cross join", "SELECT * FROM t CROSS JOIN u", "CROSS JOIN is not supported"},
+		{"natural join", "SELECT * FROM t NATURAL JOIN u", "NATURAL JOIN is not supported"},
+		{"comma join", "SELECT * FROM t, u", "Comma joins are not supported"},
 		{"group by", "SELECT * FROM t GROUP BY a", "GROUP BY"},
 		{"having", "SELECT * FROM t HAVING a > 1", "HAVING"},
 		{"union", "SELECT * FROM t UNION SELECT * FROM u", "Set operations"},

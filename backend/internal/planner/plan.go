@@ -1,7 +1,7 @@
-// Package planner turns a validated single-table query into a logical plan and
-// the operator chain that runs it.
+// Package planner turns a validated query into a logical plan and the operator
+// chain that runs it.
 //
-// The plan is data: each node names its kind, its input, and the configuration
+// The plan is data: each node names its kind, its inputs, and the configuration
 // the executor needs. It is deliberately independent of JSON, React Flow, and
 // the HTTP layer. Phase 7 instruments the plan in internal/metrics; Phase 9 maps
 // plan nodes to graph nodes.
@@ -24,6 +24,7 @@ type Kind string
 
 const (
 	KindScan    Kind = "scan"
+	KindJoin    Kind = "join"
 	KindFilter  Kind = "filter"
 	KindSort    Kind = "sort"
 	KindProject Kind = "project"
@@ -50,6 +51,48 @@ func (n *Scan) Kind() Kind             { return KindScan }
 func (n *Scan) Children() []Node       { return nil }
 func (n *Scan) Schema() catalog.Schema { return n.Table.Schema }
 func (n *Scan) Describe() string       { return n.Table.Name }
+
+// Join combines two inputs with an INNER or LEFT join. Predicate is the bound ON
+// expression, and the output schema concatenates the left and right schemas.
+type Join struct {
+	Left      Node
+	Right     Node
+	JoinKind  sqlparse.JoinKind
+	Predicate sqlparse.Expression
+
+	schema catalog.Schema
+}
+
+func NewJoin(
+	left, right Node,
+	kind sqlparse.JoinKind,
+	predicate sqlparse.Expression,
+) (*Join, error) {
+	if left == nil || right == nil {
+		return nil, fmt.Errorf("planner: join requires two inputs")
+	}
+	if kind != sqlparse.JoinInner && kind != sqlparse.JoinLeft {
+		return nil, fmt.Errorf("planner: unsupported join kind %q", kind)
+	}
+	if predicate == nil {
+		return nil, fmt.Errorf("planner: join has no predicate")
+	}
+
+	schema, err := catalog.JoinSchema(left.Schema(), right.Schema(), kind == sqlparse.JoinLeft)
+	if err != nil {
+		return nil, fmt.Errorf("planner: join schema: %w", err)
+	}
+
+	return &Join{Left: left, Right: right, JoinKind: kind, Predicate: predicate, schema: schema}, nil
+}
+
+func (n *Join) Kind() Kind             { return KindJoin }
+func (n *Join) Children() []Node       { return []Node{n.Left, n.Right} }
+func (n *Join) Schema() catalog.Schema { return n.schema }
+
+func (n *Join) Describe() string {
+	return n.JoinKind.String() + " ON " + formatExpr(n.Predicate)
+}
 
 // Filter drops rows for which Predicate is not TRUE.
 type Filter struct {

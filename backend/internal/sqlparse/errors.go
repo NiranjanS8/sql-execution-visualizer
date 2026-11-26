@@ -17,6 +17,9 @@ const (
 	CodeUnknownColumn ErrorCode = "unknown_column"
 	// CodeAmbiguousColumn means a column reference matches more than one source.
 	CodeAmbiguousColumn ErrorCode = "ambiguous_column"
+	// CodeDuplicateAlias means two sources in the FROM tree share a table name or
+	// alias, so a qualifier could not identify one of them.
+	CodeDuplicateAlias ErrorCode = "duplicate_alias"
 )
 
 // Error is a SQL syntax or resolution failure. Line and Column are 1-based and

@@ -446,14 +446,14 @@ func TestBuildOperatorsRejectsNilPlan(t *testing.T) {
 	}
 }
 
-func TestBuildOperatorsRejectsMultipleInputs(t *testing.T) {
+func TestBuildOperatorsRejectsUnknownMultiInputNode(t *testing.T) {
 	scan := NewScan(sampleTable(t, "employees"))
 	node := multiInputNode{children: []Node{scan, scan}}
 
 	if _, err := BuildOperators(&Plan{Root: node}); err == nil {
-		t.Fatal("BuildOperators with two inputs succeeded, want an error")
-	} else if !strings.Contains(err.Error(), "only one is supported") {
-		t.Errorf("error = %q, want it to mention the input limit", err)
+		t.Fatal("BuildOperators with an unknown node succeeded, want an error")
+	} else if !strings.Contains(err.Error(), "unknown plan node") {
+		t.Errorf("error = %q, want it to mention the unknown node", err)
 	}
 }
 
@@ -553,4 +553,176 @@ func equalStrings(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+func joinTestPredicate() sqlparse.Expression {
+	left := &sqlparse.ColumnRef{
+		Name: "dept_id",
+		Pos:  testPos,
+		Resolved: &sqlparse.ResolvedColumn{
+			Column: catalog.Column{Name: "dept_id", Type: catalog.TypeInteger},
+			Index:  3,
+		},
+	}
+	right := &sqlparse.ColumnRef{
+		Name: "id",
+		Pos:  testPos,
+		Resolved: &sqlparse.ResolvedColumn{
+			Column: catalog.Column{Name: "id", Type: catalog.TypeInteger},
+			Index:  5,
+		},
+	}
+	return &sqlparse.Binary{Op: sqlparse.OpEqual, Left: left, Right: right, Pos: testPos}
+}
+
+func TestBuildJoinPlan(t *testing.T) {
+	plan := buildPlan(t, `
+		SELECT e.name, d.name
+		FROM employees e JOIN departments d ON e.dept_id = d.id
+		WHERE e.active = TRUE
+	`)
+
+	project, ok := plan.Root.(*Project)
+	if !ok {
+		t.Fatalf("root = %T, want *Project", plan.Root)
+	}
+	filter, ok := project.Input.(*Filter)
+	if !ok {
+		t.Fatalf("project input = %T, want *Filter", project.Input)
+	}
+	join, ok := filter.Input.(*Join)
+	if !ok {
+		t.Fatalf("filter input = %T, want *Join", filter.Input)
+	}
+
+	if join.JoinKind != sqlparse.JoinInner {
+		t.Errorf("kind = %q, want inner", join.JoinKind)
+	}
+	if got := join.Describe(); got != "INNER JOIN ON (e.dept_id = d.id)" {
+		t.Errorf("describe = %q", got)
+	}
+	children := join.Children()
+	if len(children) != 2 {
+		t.Fatalf("children = %d, want 2", len(children))
+	}
+	for i, child := range children {
+		if child.Kind() != KindScan {
+			t.Errorf("child %d = %s, want scan", i, child.Kind())
+		}
+	}
+}
+
+func TestBuildLeftJoinPlan(t *testing.T) {
+	plan := buildPlan(t, `
+		SELECT e.name, d.name
+		FROM employees e LEFT JOIN departments d ON e.dept_id = d.id
+	`)
+
+	project := plan.Root.(*Project)
+	join, ok := project.Input.(*Join)
+	if !ok {
+		t.Fatalf("project input = %T, want *Join", project.Input)
+	}
+	if join.JoinKind != sqlparse.JoinLeft {
+		t.Errorf("kind = %q, want left", join.JoinKind)
+	}
+	if got := join.Describe(); got != "LEFT JOIN ON (e.dept_id = d.id)" {
+		t.Errorf("describe = %q", got)
+	}
+	for position := 5; position < join.Schema().Len(); position++ {
+		if got := join.Schema().ColumnAt(position).Nullability; got != catalog.NullabilityNullable {
+			t.Errorf("right column %d nullability = %q, want nullable", position, got)
+		}
+	}
+}
+
+func TestBuildJoinExecutesEndToEnd(t *testing.T) {
+	inner := buildPlan(t, `
+		SELECT e.name, d.name
+		FROM employees e JOIN departments d ON e.dept_id = d.id
+		ORDER BY e.id
+	`)
+	rows := runPlan(t, inner)
+	if len(rows) != 7 {
+		t.Fatalf("inner rows = %d, want 7", len(rows))
+	}
+
+	outer := buildPlan(t, `
+		SELECT e.name, d.name
+		FROM employees e LEFT JOIN departments d ON e.dept_id = d.id
+		ORDER BY e.id
+	`)
+	rows = runPlan(t, outer)
+	if len(rows) != 8 {
+		t.Fatalf("left rows = %d, want 8", len(rows))
+	}
+	name, _ := rows[7][0].AsText()
+	if name != "Barbara Liskov" {
+		t.Errorf("last employee = %q, want Barbara Liskov", name)
+	}
+	if !rows[7][1].IsNull() {
+		t.Errorf("last department = %s, want NULL", rows[7][1])
+	}
+}
+
+func TestBuildJoinOperatorsRequiresTwoInputs(t *testing.T) {
+	scan := NewScan(sampleTable(t, "employees"))
+	join, err := NewJoin(scan, scan, sqlparse.JoinInner, joinTestPredicate())
+	if err != nil {
+		t.Fatalf("NewJoin: %v", err)
+	}
+
+	input, err := BuildOperator(scan)
+	if err != nil {
+		t.Fatalf("BuildOperator(scan): %v", err)
+	}
+
+	if _, err := BuildOperator(join); err == nil {
+		t.Error("BuildOperator without inputs succeeded")
+	}
+	if _, err := BuildOperator(join, input); err == nil {
+		t.Error("BuildOperator with one input succeeded")
+	}
+	if _, err := BuildOperator(join, input, input); err != nil {
+		t.Errorf("BuildOperator with two inputs: %v", err)
+	}
+}
+
+func TestNewJoinRejectsInvalidConfiguration(t *testing.T) {
+	scan := NewScan(sampleTable(t, "employees"))
+	predicate := joinTestPredicate()
+
+	if _, err := NewJoin(nil, scan, sqlparse.JoinInner, predicate); err == nil {
+		t.Error("NewJoin without a left input succeeded")
+	}
+	if _, err := NewJoin(scan, nil, sqlparse.JoinInner, predicate); err == nil {
+		t.Error("NewJoin without a right input succeeded")
+	}
+	if _, err := NewJoin(scan, scan, sqlparse.JoinKind("right"), predicate); err == nil {
+		t.Error("NewJoin with an unsupported kind succeeded")
+	}
+	if _, err := NewJoin(scan, scan, sqlparse.JoinInner, nil); err == nil {
+		t.Error("NewJoin without a predicate succeeded")
+	}
+}
+
+func TestPlanValidateRejectsBrokenJoins(t *testing.T) {
+	scan := NewScan(sampleTable(t, "employees"))
+	predicate := joinTestPredicate()
+
+	join, err := NewJoin(scan, scan, sqlparse.JoinInner, predicate)
+	if err != nil {
+		t.Fatalf("NewJoin: %v", err)
+	}
+
+	join.Predicate = nil
+	if err := (&Plan{Root: join}).Validate(); err == nil {
+		t.Error("plan with a join without a predicate validated")
+	}
+
+	join.Predicate = predicate
+	join.JoinKind = sqlparse.JoinKind("right")
+	if err := (&Plan{Root: join}).Validate(); err == nil {
+		t.Error("plan with an unsupported join kind validated")
+	}
 }

@@ -37,14 +37,14 @@ Data flows one way. Each layer depends on the one below it; none of them depend 
 | --- | --- | --- |
 | `internal/config` | Environment-driven process configuration | 0 |
 | `internal/api` | Routing, middleware, request/response DTOs, error mapping | 0 |
-| `internal/catalog` | Tables, schemas, typed rows, registry | 1 |
+| `internal/catalog` | Tables, schemas, typed rows, registry, joined result schemas | 1, 10 |
 | `internal/dataset` | Dataset grouping, CSV parsing, type inference, import limits | 2 |
-| `internal/sqlparse` | Lexer, recursive-descent parser, QueryLens AST, syntax errors | Implemented (Phase 3) |
-| `internal/validate` | Name resolution, wildcard expansion, output naming/types, type checks | Implemented (Phases 3–4) |
-| `internal/eval` | Expression type inference, evaluation, three-valued NULL logic | Implemented (Phase 4) |
-| `internal/planner` | Logical plan tree, operator ordering, explain output, operator mapping | Implemented (Phase 6) |
-| `internal/execution` | Pull-based operators (scan, filter, sort, project, limit) and cancellation | Implemented (Phase 5) |
-| `internal/metrics` | Per-run operator IDs, durations, row counts, bounded samples, statuses | Implemented (Phase 7) |
+| `internal/sqlparse` | Lexer, recursive-descent parser, FROM tree and joins, QueryLens AST, syntax errors | 3, 10 |
+| `internal/validate` | FROM-tree name resolution, column offsets, ambiguity/alias checks, wildcard expansion, output naming/types, type checks | 3–4, 10 |
+| `internal/eval` | Expression type inference, evaluation, three-valued NULL logic | 4 |
+| `internal/planner` | Logical plan tree (including joins), operator ordering, explain output, operator mapping | 6, 10 |
+| `internal/execution` | Pull-based operators (scan, join, filter, sort, project, limit) and cancellation | 5, 10 |
+| `internal/metrics` | Per-run operator IDs, durations, per-input row counts, bounded samples, statuses | 7, 10 |
 | `internal/query` | Orchestrates the pipeline under query limits and assembles the result with its trace | Implemented (Phase 8) |
 
 Only `internal/api` and `internal/query` know about HTTP. Execution operators know nothing about the browser, the graph DTOs, or JSON.
@@ -70,15 +70,15 @@ Values are typed, not stringly. `NULL` is a distinct value, never an empty strin
 
 Expressions are type-checked before they run, and `NULL` follows SQL three-valued logic rather than ordinary boolean behaviour. The rules are in [ADR 0005](decisions/0005-expression-semantics.md).
 
-The execution model is pull-based iterators, because operator composition and instrumentation are simpler to reason about than a push model. Cancellation is passed through the execution context and checked inside long-running operators. Scan, filter, project, and limit stream; sort materializes its input so it can order it stably. See [ADR 0006](decisions/0006-execution-operators.md).
+The execution model is pull-based iterators, because operator composition and instrumentation are simpler to reason about than a push model. Cancellation is passed through the execution context and checked inside long-running operators. Scan, filter, project, and limit stream; sort materializes its input so it can order it stably, and the nested-loop join materializes its right input once so each left row can be matched against it. See [ADR 0006](decisions/0006-execution-operators.md) and [ADR 0011](decisions/0011-joins.md).
 
 ## Current implementation status
 
-Phases 0–9 are implemented. The API exposes health, dataset import (CSV), dataset and table metadata, paginated row previews, and synchronous query execution. Data lives in memory and is lost on restart. The frontend is a dataset explorer with schema inspection, a bounded row grid, and a query workbench: a CodeMirror SQL editor, run/cancel controls, a result grid with stale-result handling, and an execution-plan view with an operator graph, an accessible operator list, and an operator inspector.
+Phases 0–10 are implemented. The API exposes health, dataset import (CSV), dataset and table metadata, paginated row previews, and synchronous query execution. Data lives in memory and is lost on restart. The frontend is a dataset explorer with schema inspection, a bounded row grid, and a query workbench: a CodeMirror SQL editor, run/cancel controls, a result grid with stale-result handling, and an execution-plan view with an operator graph, an accessible operator list, and an operator inspector that shows each input stream of a join.
 
 CSV import is deliberately conservative: it infers only `integer`, `decimal`, `boolean`, and `text`, treats empty fields and configured tokens as NULL, keeps identifier-like numerics (leading zeros) and int64 overflows as text, and reports adjusted headers before commit. The full contract is in [api.md](api.md) and [ADR 0003](decisions/0003-csv-import.md).
 
-SQL text is parsed, validated, type-checked, planned, and executable. `internal/sqlparse` is a hand-written lexer and recursive-descent parser for the subset in [sql-support.md](sql-support.md); `internal/validate` binds tables and columns, expands wildcards, detects unknown or ambiguous names, and rejects incompatible operand types; `internal/eval` infers output types and evaluates expressions with SQL three-valued NULL logic; `internal/planner` turns a validated query into an inspectable logical plan (`Scan → Filter → Sort → Project → Limit`) and maps it to operators; `internal/execution` runs that operator chain; `internal/metrics` wraps the chain per run and records stable IDs, exclusive durations, input/output row counts, bounded samples, and per-operator statuses; `internal/query` enforces SQL length, timeout, and result-row budgets, classifies failures, and returns the rows with their trace. `POST /api/v1/queries` exposes that run over HTTP. See [ADR 0004](decisions/0004-sql-parser.md), [ADR 0005](decisions/0005-expression-semantics.md), [ADR 0006](decisions/0006-execution-operators.md), [ADR 0007](decisions/0007-logical-planner.md), [ADR 0008](decisions/0008-execution-recorder.md), and [ADR 0009](decisions/0009-query-api.md).
+SQL text is parsed, validated, type-checked, planned, and executable. `internal/sqlparse` is a hand-written lexer and recursive-descent parser for the subset in [sql-support.md](sql-support.md); `internal/validate` binds tables and columns, expands wildcards, detects unknown, ambiguous, or duplicate-qualifier names, assigns absolute column offsets across a join, and rejects incompatible operand types; `internal/eval` infers output types and evaluates expressions with SQL three-valued NULL logic; `internal/planner` turns a validated query into an inspectable logical plan (`From → Filter → Sort → Project → Limit`, where `From` is a scan or a join tree) and maps it to operators; `internal/execution` runs that operator chain, including the nested-loop inner and left joins; `internal/metrics` wraps the chain per run and records stable IDs, exclusive durations, per-input row counts and samples, bounded output samples, and per-operator statuses; `internal/query` enforces SQL length, timeout, and result-row budgets, classifies failures, and returns the rows with their trace. `POST /api/v1/queries` exposes that run over HTTP. See [ADR 0004](decisions/0004-sql-parser.md), [ADR 0005](decisions/0005-expression-semantics.md), [ADR 0006](decisions/0006-execution-operators.md), [ADR 0007](decisions/0007-logical-planner.md), [ADR 0008](decisions/0008-execution-recorder.md), [ADR 0009](decisions/0009-query-api.md), and [ADR 0011](decisions/0011-joins.md).
 
 The execution-plan view is a pure renderer of that trace. `frontend/src/features/execution-plan/graph.ts` maps trace nodes to a Dagre top-down layout and reverses the backend's consumer→producer edges so data appears to flow from sources to the result. React Flow 13 draws the custom operator cards; selection is lifted to the query workbench so the graph, the list, and the inspector always agree. No node, edge, row count, duration, or sample is created in the browser. See [ADR 0010](decisions/0010-execution-plan-visualization.md).
 
@@ -97,6 +97,7 @@ The execution-plan view is a pure renderer of that trace. `frontend/src/features
 | SQL parser choice locks in a dialect or has a thin AST | Supported-subset work becomes adapter work | The grammar and AST stay in `internal/sqlparse`; the rest of the codebase sees QueryLens types only |
 | Scope creep toward "real database" | Core workflow never finishes | Non-goals are explicit; unsupported syntax returns a clear error |
 | Instrumentation distorts results or bloats memory | Wrong answers, OOM on wide plans | Sample limits are enforced by the recorder; instrumentation is tested to be result-neutral |
+| Nested-loop joins are quadratic on large tables | A joined query can exceed the timeout | The right input is materialized once; the timeout and result-row budget fail loudly rather than truncating (ADR 0011) |
 | Three-panel layout becomes cramped on laptops | Product feels unusable below 1280px | Panels collapse; tablet and mobile fall back to drawers and a list view |
 | Graph rendering becomes the product's complexity centre | React Flow DOM assumptions, layout bugs, or a heavy bundle slow everything else | Layout stays in pure functions with unit tests; the graph has a list equivalent; the trace contract is unchanged |
 | Large plans overwhelm the canvas | Hundreds of operators make the graph unreadable | Minimap above 12 nodes, zoom clamps, fit view, and the operator list as an equivalent view |

@@ -68,8 +68,8 @@ func outputNames(query *Query) []string {
 func TestResolveSimpleProjection(t *testing.T) {
 	query := mustResolve(t, "SELECT name, salary FROM employees")
 
-	if query.Source.Table.Name != "employees" {
-		t.Errorf("source = %q, want employees", query.Source.Table.Name)
+	if query.Sources[0].Table.Name != "employees" {
+		t.Errorf("source = %q, want employees", query.Sources[0].Table.Name)
 	}
 	if got := outputNames(query); strings.Join(got, ",") != "name,salary" {
 		t.Errorf("output names = %v, want name, salary", got)
@@ -147,8 +147,8 @@ func TestResolveAliasAndOrdering(t *testing.T) {
 		ORDER BY e.salary DESC
 	`)
 
-	if query.Source.Alias != "e" {
-		t.Errorf("alias = %q, want e", query.Source.Alias)
+	if query.Sources[0].Alias != "e" {
+		t.Errorf("alias = %q, want e", query.Sources[0].Alias)
 	}
 	if query.Output[0].Name != "employee" {
 		t.Errorf("output name = %q, want employee", query.Output[0].Name)
@@ -489,5 +489,183 @@ func collectRefs(expr sqlparse.Expression) []*sqlparse.ColumnRef {
 		return collectRefs(node.Operand)
 	default:
 		return nil
+	}
+}
+
+func TestResolveJoinAssignsAbsoluteOffsets(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT e.name, d.name
+		FROM employees e
+		JOIN departments d ON e.dept_id = d.id
+	`)
+
+	if len(query.Sources) != 2 {
+		t.Fatalf("sources = %d, want 2", len(query.Sources))
+	}
+	if query.Sources[0].Offset != 0 {
+		t.Errorf("left offset = %d, want 0", query.Sources[0].Offset)
+	}
+	if query.Sources[1].Offset != 5 {
+		t.Errorf("right offset = %d, want 5", query.Sources[1].Offset)
+	}
+	if query.From.Kind != FromJoin {
+		t.Fatalf("FROM kind = %q, want join", query.From.Kind)
+	}
+
+	left := query.Output[0].Expr.(*sqlparse.ColumnRef)
+	right := query.Output[1].Expr.(*sqlparse.ColumnRef)
+	if left.Resolved.Index != 1 {
+		t.Errorf("e.name index = %d, want 1", left.Resolved.Index)
+	}
+	if right.Resolved.Index != 6 {
+		t.Errorf("d.name index = %d, want 6", right.Resolved.Index)
+	}
+}
+
+func TestResolveJoinQualifiesDuplicateNames(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT e.id, d.id
+		FROM employees e JOIN departments d ON e.dept_id = d.id
+	`)
+
+	left := query.Output[0].Expr.(*sqlparse.ColumnRef)
+	right := query.Output[1].Expr.(*sqlparse.ColumnRef)
+	if left.Resolved.Index != 0 || right.Resolved.Index != 5 {
+		t.Errorf("indexes = %d, %d, want 0, 5", left.Resolved.Index, right.Resolved.Index)
+	}
+}
+
+func TestResolveJoinUnqualifiedDuplicateNameIsAmbiguous(t *testing.T) {
+	err := resolveFailure(t, `
+		SELECT id FROM employees e JOIN departments d ON e.dept_id = d.id
+	`)
+
+	if err.Code != sqlparse.CodeAmbiguousColumn {
+		t.Errorf("code = %q, want ambiguous_column", err.Code)
+	}
+	if !strings.Contains(err.Message, "e, d") {
+		t.Errorf("message = %q, want both qualifiers", err.Message)
+	}
+}
+
+func TestResolveJoinBindsOnAgainstJoinedSources(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT e.name FROM employees e JOIN departments d ON e.dept_id = d.id
+	`)
+
+	on, ok := query.From.On.(*sqlparse.Binary)
+	if !ok {
+		t.Fatalf("ON = %T, want *Binary", query.From.On)
+	}
+	left := on.Left.(*sqlparse.ColumnRef)
+	right := on.Right.(*sqlparse.ColumnRef)
+	if left.Resolved.Index != 3 {
+		t.Errorf("e.dept_id index = %d, want 3", left.Resolved.Index)
+	}
+	if right.Resolved.Index != 5 {
+		t.Errorf("d.id index = %d, want 5", right.Resolved.Index)
+	}
+}
+
+func TestResolveJoinRejectsUnknownOnColumn(t *testing.T) {
+	err := resolveFailure(t, `
+		SELECT * FROM employees e JOIN departments d ON e.dept_id = d.nope
+	`)
+
+	if err.Code != sqlparse.CodeUnknownColumn {
+		t.Errorf("code = %q, want unknown_column", err.Code)
+	}
+}
+
+func TestResolveJoinRejectsNonBooleanOn(t *testing.T) {
+	err := typeFailure(t, `SELECT * FROM employees e JOIN departments d ON e.id`)
+
+	if !strings.Contains(err.Message, "ON requires a boolean predicate") {
+		t.Errorf("message = %q, want it to name the ON clause", err.Message)
+	}
+}
+
+func TestResolveJoinRejectsDuplicateAlias(t *testing.T) {
+	err := resolveFailure(t, `
+		SELECT * FROM employees e JOIN departments e ON e.dept_id = e.id
+	`)
+
+	if err.Code != sqlparse.CodeDuplicateAlias {
+		t.Errorf("code = %q, want duplicate_alias", err.Code)
+	}
+	if !strings.Contains(err.Message, `"e" is used more than once`) {
+		t.Errorf("message = %q, want it to name the alias", err.Message)
+	}
+}
+
+func TestResolveJoinRejectsDuplicateTableName(t *testing.T) {
+	err := resolveFailure(t, `
+		SELECT * FROM employees JOIN employees ON employees.id = employees.id
+	`)
+
+	if err.Code != sqlparse.CodeDuplicateAlias {
+		t.Errorf("code = %q, want duplicate_alias", err.Code)
+	}
+}
+
+func TestResolveLeftJoinMarksRightColumnsNullable(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT e.name, d.name
+		FROM employees e LEFT JOIN departments d ON e.dept_id = d.id
+	`)
+
+	if query.From.Kind != FromJoin || query.From.JoinKind != sqlparse.JoinLeft {
+		t.Fatalf("FROM = %+v, want a LEFT join", query.From)
+	}
+	if query.From.Schema.Len() != 9 {
+		t.Fatalf("join schema width = %d, want 9", query.From.Schema.Len())
+	}
+	for position := 5; position < 9; position++ {
+		if got := query.From.Schema.ColumnAt(position).Nullability; got != catalog.NullabilityNullable {
+			t.Errorf("right column %d nullability = %q, want nullable", position, got)
+		}
+	}
+}
+
+func TestResolveStarOverJoinKeepsDuplicateNames(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT * FROM employees e JOIN departments d ON e.dept_id = d.id
+	`)
+
+	want := "id,name,salary,dept_id,active,id,name,headcount,budget"
+	if got := strings.Join(outputNames(query), ","); got != want {
+		t.Errorf("output names = %s, want %s", got, want)
+	}
+}
+
+func TestResolveQualifiedStarOverJoin(t *testing.T) {
+	query := mustResolve(t, `
+		SELECT e.*, d.name FROM employees e JOIN departments d ON e.dept_id = d.id
+	`)
+
+	if len(query.Output) != 6 {
+		t.Fatalf("output = %d, want 6", len(query.Output))
+	}
+	if query.Output[5].Name != "name" {
+		t.Errorf("last output = %q, want name", query.Output[5].Name)
+	}
+	ref := query.Output[5].Expr.(*sqlparse.ColumnRef)
+	if ref.Resolved.Index != 6 {
+		t.Errorf("d.name index = %d, want 6", ref.Resolved.Index)
+	}
+}
+
+func TestResolveJoinCannotReferenceLaterTable(t *testing.T) {
+	err := resolveFailure(t, `
+		SELECT * FROM employees e
+		JOIN departments d ON e.dept_id = d.id AND c.id = 1
+		JOIN departments c ON d.id = c.id
+	`)
+
+	if err.Code != sqlparse.CodeUnknownTable {
+		t.Errorf("code = %q, want unknown_table", err.Code)
+	}
+	if !strings.Contains(err.Message, `"c"`) {
+		t.Errorf("message = %q, want it to name the unknown qualifier", err.Message)
 	}
 }
