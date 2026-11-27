@@ -20,6 +20,12 @@ const (
 	// CodeDuplicateAlias means two sources in the FROM tree share a table name or
 	// alias, so a qualifier could not identify one of them.
 	CodeDuplicateAlias ErrorCode = "duplicate_alias"
+	// CodeInvalidAggregate means an aggregate function is used where it is not
+	// allowed, such as in WHERE or inside another aggregate.
+	CodeInvalidAggregate ErrorCode = "invalid_aggregate"
+	// CodeInvalidGrouping means a projection, HAVING, or ORDER BY expression
+	// references a column that is neither grouped nor aggregated.
+	CodeInvalidGrouping ErrorCode = "invalid_grouping"
 )
 
 // Error is a SQL syntax or resolution failure. Line and Column are 1-based and

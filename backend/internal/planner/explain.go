@@ -42,9 +42,19 @@ func formatExpr(expr sqlparse.Expression) string {
 		}
 		return formatExpr(node.Operand) + " IS NULL"
 
+	case *sqlparse.Aggregate:
+		return formatAggregate(node.Kind, node.Argument)
+
 	default:
 		return fmt.Sprintf("<%T>", expr)
 	}
+}
+
+func formatAggregate(kind sqlparse.AggregateKind, argument sqlparse.Expression) string {
+	if argument == nil {
+		return kind.String() + "(*)"
+	}
+	return kind.String() + "(" + formatExpr(argument) + ")"
 }
 
 func binarySymbol(op sqlparse.BinaryOp) string {

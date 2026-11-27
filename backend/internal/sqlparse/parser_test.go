@@ -123,6 +123,75 @@ func TestParseFullSelect(t *testing.T) {
 	}
 }
 
+func TestParseGroupByAndAggregates(t *testing.T) {
+	stmt := mustParse(t, `
+		SELECT d.name, COUNT(*), SUM(e.salary) AS payroll, AVG(e.salary)
+		FROM employees e JOIN departments d ON e.dept_id = d.id
+		WHERE e.active = TRUE
+		GROUP BY d.name
+		HAVING COUNT(*) > 1
+		ORDER BY SUM(e.salary) DESC
+	`)
+
+	if len(stmt.GroupBy) != 1 {
+		t.Fatalf("group by terms = %d, want 1", len(stmt.GroupBy))
+	}
+	key, ok := stmt.GroupBy[0].(*ColumnRef)
+	if !ok || key.Table != "d" || key.Name != "name" {
+		t.Errorf("group key = %#v, want d.name", stmt.GroupBy[0])
+	}
+
+	count, ok := stmt.Items[1].Expr.(*Aggregate)
+	if !ok || count.Kind != AggregateCount || count.Argument != nil {
+		t.Errorf("second item = %#v, want COUNT(*)", stmt.Items[1].Expr)
+	}
+
+	sum, ok := stmt.Items[2].Expr.(*Aggregate)
+	if !ok || sum.Kind != AggregateSum {
+		t.Fatalf("third item = %#v, want SUM", stmt.Items[2].Expr)
+	}
+	if stmt.Items[2].Alias != "payroll" {
+		t.Errorf("third alias = %q, want payroll", stmt.Items[2].Alias)
+	}
+	if argument, ok := sum.Argument.(*ColumnRef); !ok || argument.Table != "e" || argument.Name != "salary" {
+		t.Errorf("SUM argument = %#v, want e.salary", sum.Argument)
+	}
+
+	if avg, ok := stmt.Items[3].Expr.(*Aggregate); !ok || avg.Kind != AggregateAvg {
+		t.Errorf("fourth item = %#v, want AVG", stmt.Items[3].Expr)
+	}
+
+	having := asBinary(t, stmt.Having)
+	if having.Op != OpGreater {
+		t.Errorf("HAVING op = %v, want greater-than", having.Op)
+	}
+	if aggregate, ok := having.Left.(*Aggregate); !ok || aggregate.Kind != AggregateCount {
+		t.Errorf("HAVING left = %#v, want COUNT(*)", having.Left)
+	}
+
+	if len(stmt.OrderBy) != 1 || !stmt.OrderBy[0].Desc {
+		t.Fatalf("order by = %#v, want one descending term", stmt.OrderBy)
+	}
+	if aggregate, ok := stmt.OrderBy[0].Expr.(*Aggregate); !ok || aggregate.Kind != AggregateSum {
+		t.Errorf("ORDER BY = %#v, want SUM", stmt.OrderBy[0].Expr)
+	}
+}
+
+func TestParseAggregateFunctionNames(t *testing.T) {
+	stmt := mustParse(t, "SELECT count(1), Sum(salary), mIn(name), max(name) FROM employees")
+
+	want := []AggregateKind{AggregateCount, AggregateSum, AggregateMin, AggregateMax}
+	for i, kind := range want {
+		aggregate, ok := stmt.Items[i].Expr.(*Aggregate)
+		if !ok {
+			t.Fatalf("item %d = %T, want *Aggregate", i, stmt.Items[i].Expr)
+		}
+		if aggregate.Kind != kind {
+			t.Errorf("item %d kind = %q, want %q", i, aggregate.Kind, kind)
+		}
+	}
+}
+
 func TestParseSelectStar(t *testing.T) {
 	stmt := mustParse(t, "SELECT * FROM employees")
 	star, ok := stmt.Items[0].Expr.(*Star)
@@ -406,6 +475,7 @@ func TestParseRejectsInvalidInput(t *testing.T) {
 		{"negative limit", "SELECT * FROM t LIMIT -1", "LIMIT expects a non-negative integer"},
 		{"empty order by", "SELECT * FROM t ORDER BY", "Unexpected end of input"},
 		{"reserved column", "SELECT order FROM t", "reserved word"},
+		{"count without argument", "SELECT COUNT() FROM t", "COUNT requires an argument"},
 		{"unexpected token", "SELECT * FROM t 42", "Only one statement is supported"},
 	}
 
@@ -423,7 +493,7 @@ func TestParseRejectsInvalidInput(t *testing.T) {
 }
 
 func TestParseReportsPositions(t *testing.T) {
-	err := parseFailure(t, "SELECT a\nFROM t\nWHERE b = 1 GROUP BY b")
+	err := parseFailure(t, "SELECT a\nFROM t\nWHERE b = 1 OFFSET 5")
 
 	if err.Code != CodeUnsupportedSyntax {
 		t.Fatalf("code = %q, want unsupported_syntax", err.Code)
@@ -445,12 +515,12 @@ func TestParseRejectsUnsupportedSyntax(t *testing.T) {
 		{"cross join", "SELECT * FROM t CROSS JOIN u", "CROSS JOIN is not supported"},
 		{"natural join", "SELECT * FROM t NATURAL JOIN u", "NATURAL JOIN is not supported"},
 		{"comma join", "SELECT * FROM t, u", "Comma joins are not supported"},
-		{"group by", "SELECT * FROM t GROUP BY a", "GROUP BY"},
-		{"having", "SELECT * FROM t HAVING a > 1", "HAVING"},
 		{"union", "SELECT * FROM t UNION SELECT * FROM u", "Set operations"},
 		{"cte", "WITH x AS (SELECT 1) SELECT * FROM x", "Common table expressions"},
 		{"case", "SELECT CASE WHEN a THEN 1 END FROM t", "CASE"},
-		{"function", "SELECT COUNT(*) FROM t", `Function "COUNT" is not supported`},
+		{"unknown function", "SELECT TOTAL(a) FROM t", `Function "TOTAL" is not supported`},
+		{"count distinct", "SELECT COUNT(DISTINCT a) FROM t", "DISTINCT inside an aggregate"},
+		{"sum star", "SELECT SUM(*) FROM t", "SUM(*) is not supported"},
 		{"subquery in from", "SELECT * FROM (SELECT * FROM t) x", "Subqueries are not supported"},
 		{"subquery in where", "SELECT * FROM t WHERE a = (SELECT 1)", "Subqueries are not supported"},
 		{"in", "SELECT * FROM t WHERE a IN (1, 2)", "IN is not supported"},

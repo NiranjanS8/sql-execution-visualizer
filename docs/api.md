@@ -45,7 +45,9 @@ Stable codes:
 | `unknown_column` | 400 | A column reference does not resolve. |
 | `ambiguous_column` | 400 | A column reference matches more than one source. |
 | `duplicate_alias` | 400 | Two sources in the `FROM` tree share a table name or alias. |
-| `type_error` | 400 | An operand type is invalid for its operator, or `WHERE`, `ON`, or `ORDER BY` has the wrong type. |
+| `invalid_aggregate` | 400 | An aggregate is used where it is not allowed, is nested, or has an argument type it cannot accept. |
+| `invalid_grouping` | 400 | A projection, `HAVING`, or `ORDER BY` expression references a column that is neither grouped nor aggregated. |
+| `type_error` | 400 | An operand type is invalid for its operator, or `WHERE`, `ON`, `HAVING`, or `ORDER BY` has the wrong type. |
 | `execution_error` | 422 | Evaluation failed at row time: division by zero, numeric overflow, or an unbound column. |
 | `result_limit_exceeded` | 422 | The query produced more rows than the result limit. |
 | `timeout` | 408 | Execution exceeded the configured deadline. |
@@ -408,7 +410,7 @@ Each execution node carries:
 | Field | Meaning |
 | --- | --- |
 | `id` | Stable per-run ID, `n1`…`nN` in pre-order from the root. |
-| `kind` | `scan`, `join`, `filter`, `sort`, `project`, or `limit`. |
+| `kind` | `scan`, `join`, `filter`, `aggregate`, `sort`, `project`, or `limit`. |
 | `label` | Human-readable configuration, such as the projected columns, limit value, or join condition. |
 | `parentId` | Present for every non-root node. |
 | `children` | Child node IDs in data-flow order. A join has two, left first. |
@@ -425,6 +427,8 @@ An input sample uses the producing child's schema. A scan has no inputs, so its 
 A join's output schema concatenates the left and right schemas. Duplicate names are preserved, and each column keeps a unique `id`, so a result can contain two columns named `id`. A `LEFT JOIN` marks the right-hand columns nullable in the validated schema, because unmatched rows are extended with `NULL`.
 
 For a dataset whose `employees.dept_id` references `departments.id`, the query `SELECT e.name, d.name FROM employees e JOIN departments d ON e.dept_id = d.id` adds one `join` node below the project. Its `children` are `["n3", "n4"]`; its `inputs` has two entries, with `n3` pulling 8 employee rows and `n4` pulling 4 department rows; `rowsIn` is 12 and `rowsOut` is 7. The join's `columns` has 9 entries — the 5 employee columns followed by the 4 department columns — so `id` and `name` each appear twice. The project above it selects one `name` from each side.
+
+An aggregate query inserts one `aggregate` node between `WHERE` and `HAVING`. Its `columns` are the group key values followed by the aggregate values, and its `rowsOut` is the number of groups. For example, `SELECT dept_id, COUNT(*) FROM employees GROUP BY dept_id` produces a node labelled `dept_id, COUNT(*)` with `rowsIn` 8 and `rowsOut` 3. A global aggregate has no group keys and always emits exactly one row, including over empty input.
 
 `edges` describe the pull direction: `from` is the consumer (the parent that pulls) and `to` is the producer (the child that feeds it). This matches `parentId`/`children`. A graph that draws data flowing from producer to consumer must reverse the pair for display; the frontend does this in `frontend/src/features/execution-plan/graph.ts`. The wire contract stays in pull order so it describes execution rather than presentation.
 

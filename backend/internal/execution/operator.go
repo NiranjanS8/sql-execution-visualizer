@@ -2,10 +2,11 @@
 // query.
 //
 // Operators compose: each one asks its input for one row at a time, so scan,
-// filter, projection, and limit stream and hold at most one row. Sort and join
-// are the exceptions: ordering requires every input row, and the nested-loop
+// filter, projection, and limit stream and hold at most one row. Sort, join, and
+// aggregate are the exceptions: ordering requires every input row, the nested-loop
 // join materializes its right input once so each left row can be matched against
-// it. Those costs are bounded by the scanned table sizes, not by the query.
+// it, and aggregation must see every row before it can emit a group. Those costs
+// are bounded by the scanned table sizes, not by the query.
 //
 // Cancellation flows through context.Context. Every operator checks the context
 // before producing a row, and sort and join also check while they materialize an

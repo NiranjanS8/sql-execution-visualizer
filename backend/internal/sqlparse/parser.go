@@ -135,6 +135,35 @@ func (p *parser) parseSelect() (*Select, error) {
 		}
 	}
 
+	if p.checkKeyword("GROUP") {
+		p.advance()
+		if _, err := p.expectKeyword("BY"); err != nil {
+			return nil, err
+		}
+		groupBy, err := p.parseGroupByList()
+		if err != nil {
+			return nil, err
+		}
+		stmt.GroupBy = groupBy
+
+		if err := p.rejectUnsupportedClause(); err != nil {
+			return nil, err
+		}
+	}
+
+	if p.checkKeyword("HAVING") {
+		p.advance()
+		having, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Having = having
+
+		if err := p.rejectUnsupportedClause(); err != nil {
+			return nil, err
+		}
+	}
+
 	if p.checkKeyword("ORDER") {
 		p.advance()
 		if _, err := p.expectKeyword("BY"); err != nil {
@@ -379,6 +408,74 @@ func (p *parser) parseOrderList() ([]OrderItem, error) {
 	}
 
 	return items, nil
+}
+
+func (p *parser) parseGroupByList() ([]Expression, error) {
+	var items []Expression
+
+	for {
+		expr, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, expr)
+
+		if !p.match(tokenComma) {
+			break
+		}
+		if next := p.current(); next.kind == tokenEOF || isClauseKeyword(next) {
+			return nil, errorAt(CodeParseError, next.line, next.column,
+				"Expected a GROUP BY expression after \",\".")
+		}
+	}
+
+	return items, nil
+}
+
+func (p *parser) parseAggregate(tok token) (Expression, error) {
+	kind, ok := aggregateKind(tok.text)
+	if !ok || tok.quoted {
+		return nil, p.unsupported(tok, "Function %q is not supported.", tok.text)
+	}
+	p.advance()
+
+	if _, err := p.expect(tokenLParen, `"("`); err != nil {
+		return nil, err
+	}
+
+	aggregate := &Aggregate{Kind: kind, Pos: tok.position()}
+
+	if p.checkKeyword("DISTINCT") {
+		return nil, p.unsupported(p.current(), "DISTINCT inside an aggregate is not supported.")
+	}
+
+	if p.peekIs(0, tokenStar) {
+		if kind != AggregateCount {
+			return nil, p.unsupported(p.current(), "%s(*) is not supported.", kind.String())
+		}
+		p.advance()
+		if _, err := p.expect(tokenRParen, `")"`); err != nil {
+			return nil, err
+		}
+		return aggregate, nil
+	}
+
+	if p.peekIs(0, tokenRParen) {
+		return nil, errorAt(CodeParseError, p.current().line, p.current().column,
+			"%s requires an argument.", kind.String())
+	}
+
+	argument, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+	aggregate.Argument = argument
+
+	if _, err := p.expect(tokenRParen, `")"`); err != nil {
+		return nil, err
+	}
+	return aggregate, nil
 }
 
 func (p *parser) parseLimit() (*int, error) {
@@ -629,6 +726,9 @@ func (p *parser) parseIdentifierExpression(tok token) (Expression, error) {
 	}
 
 	if p.peekIs(1, tokenLParen) {
+		if _, ok := aggregateKind(tok.text); ok && !tok.quoted {
+			return p.parseAggregate(tok)
+		}
 		return nil, p.unsupported(tok, "Function %q is not supported.", tok.text)
 	}
 
@@ -677,10 +777,6 @@ func (p *parser) rejectUnsupportedClause() error {
 		return p.unsupported(tok, "CROSS JOIN is not supported; use INNER JOIN with an ON condition.")
 	case "NATURAL":
 		return p.unsupported(tok, "NATURAL JOIN is not supported; write the join condition with ON.")
-	case "GROUP":
-		return p.unsupported(tok, "GROUP BY is not supported.")
-	case "HAVING":
-		return p.unsupported(tok, "HAVING is not supported.")
 	case "UNION", "INTERSECT", "EXCEPT":
 		return p.unsupported(tok, "Set operations (UNION, INTERSECT, EXCEPT) are not supported.")
 	case "WINDOW":
@@ -718,6 +814,23 @@ func numericValue(tok token) (catalog.Value, error) {
 
 // maxLimitValue is the largest value an int can hold on this platform.
 func maxLimitValue() int64 { return int64(^uint(0) >> 1) }
+
+func aggregateKind(name string) (AggregateKind, bool) {
+	switch strings.ToUpper(name) {
+	case "COUNT":
+		return AggregateCount, true
+	case "SUM":
+		return AggregateSum, true
+	case "AVG":
+		return AggregateAvg, true
+	case "MIN":
+		return AggregateMin, true
+	case "MAX":
+		return AggregateMax, true
+	default:
+		return "", false
+	}
+}
 
 func comparisonOp(kind tokenKind) (BinaryOp, bool) {
 	switch kind {

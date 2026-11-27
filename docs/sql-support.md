@@ -6,7 +6,7 @@ This table is the contract. It is updated in the same change that implements a f
 
 ## Status
 
-Phase 10 implements parsing, name resolution, static type checking, expression evaluation, logical planning, the pull-based operators that run a query (scan, join, filter, sort, project, and limit), per-run execution metrics, and a synchronous HTTP endpoint that returns the rows together with the trace. A supported statement is turned into a validated structure whose output columns carry inferred types, then into an inspectable plan that executes end to end while the recorder captures stable IDs, durations, row counts, statuses, and bounded samples. Instrumentation does not change the result rows. `POST /api/v1/queries` enforces SQL length, execution time, and result-row budgets; exceeding one fails loudly. Unsupported syntax is rejected at parse time, before any name is resolved.
+Phase 11 implements parsing, name resolution, static type checking, expression evaluation, logical planning, the pull-based operators that run a query (scan, join, filter, aggregate, sort, project, and limit), per-run execution metrics, and a synchronous HTTP endpoint that returns the rows together with the trace. A supported statement is turned into a validated structure whose output columns carry inferred types, then into an inspectable plan that executes end to end while the recorder captures stable IDs, durations, row counts, statuses, and bounded samples. Instrumentation does not change the result rows. `POST /api/v1/queries` enforces SQL length, execution time, and result-row budgets; exceeding one fails loudly. Unsupported syntax is rejected at parse time, before any name is resolved.
 
 ## Supported now
 
@@ -22,6 +22,9 @@ Phase 10 implements parsing, name resolution, static type checking, expression e
 | Boolean | `AND`, `OR`, `NOT` | `NOT` binds tighter than `AND`, which binds tighter than `OR` |
 | Arithmetic | `+`, `-`, `*`, `/`, unary `-` | `*` and `/` bind tighter than `+` and `-` |
 | Filtering | `WHERE <predicate>` | Only rows where the predicate is `TRUE` are kept |
+| Grouping | `GROUP BY expr, ...` | Groups rows by the key expressions; `NULL` keys group together |
+| Aggregates | `COUNT(*)`, `COUNT(expr)`, `SUM`, `AVG`, `MIN`, `MAX` | Ignore `NULL` except `COUNT(*)`; see [Aggregation](#aggregation) |
+| Group filtering | `HAVING <predicate>` | Filters groups; may reference aggregates and group keys |
 | Ordering | `ORDER BY expr [ASC\|DESC], ...` | Stable; NULLs sort last in both directions; booleans are rejected |
 | Limiting | `LIMIT n` | `n` is a non-negative integer; `LIMIT 0` returns no rows |
 | Null tests | `IS NULL`, `IS NOT NULL` | The only correct way to test for null |
@@ -35,7 +38,8 @@ A result column is named, in order of preference:
 
 1. the alias, when one is written;
 2. the source column's canonical name, for a plain column reference;
-3. `expr_N`, where `N` is the 1-based position in the projection.
+3. the lower-case function name for an unaliased aggregate, such as `count` or `sum`;
+4. `expr_N`, where `N` is the 1-based position in the projection.
 
 Two columns may share a name. They stay distinguishable by position; the API returns columns in order. A join preserves both sides' names, so `id` can appear twice in one result.
 
@@ -54,14 +58,15 @@ These are rejected with `unsupported_syntax`, not approximated:
 - Subqueries and correlated subqueries
 - Common table expressions (`WITH`)
 - Window functions
-- `GROUP BY`, `HAVING`, and aggregate functions
-- `DISTINCT`
+- `DISTINCT` (including `COUNT(DISTINCT ...)`)
 - `UNION`, `INTERSECT`, `EXCEPT`
 - `RIGHT`, `FULL`, `CROSS`, and `NATURAL` joins, comma joins, and joins without `ON`
 - `IN`, `BETWEEN`, `LIKE`, `ILIKE`
 - `CASE` expressions and `CAST`
 - `OFFSET`, `FETCH`, `LIMIT n, m`, and `NULLS FIRST`/`NULLS LAST`
 - `ORDER BY` by output position (`ORDER BY 1`) and by output alias
+- `SELECT *` together with `GROUP BY` or an aggregate
+- `*` as the argument of any aggregate except `COUNT`
 - `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `EXPLAIN`, `PRAGMA`
 - Vendor-specific extensions (`::` casts, backtick identifiers)
 - Unary `+`
@@ -69,7 +74,7 @@ These are rejected with `unsupported_syntax`, not approximated:
 
 ## Semantics
 
-Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](decisions/0005-expression-semantics.md), [ADR 0006](decisions/0006-execution-operators.md), and [ADR 0011](decisions/0011-joins.md), and covered by tests.
+Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](decisions/0005-expression-semantics.md), [ADR 0006](decisions/0006-execution-operators.md), [ADR 0011](decisions/0011-joins.md), and [ADR 0012](decisions/0012-aggregation.md), and covered by tests.
 
 ### Types and coercion
 
@@ -112,9 +117,27 @@ Decided in [ADR 0002](decisions/0002-value-and-schema-model.md), [ADR 0005](deci
 - Joins are left-associative: `a JOIN b ... JOIN c ...` joins `a` with `b` first, then joins the result with `c`. Each `ON` may reference only the sources in its own subtree, so a later table cannot be referenced earlier.
 - The executor uses a nested-loop join: the right input is materialized once, then each left row is matched against it. Cost is proportional to `left rows × right rows`; there are no indexes and no join reordering.
 
+### Aggregation
+
+A query is in an aggregation context when it has a `GROUP BY` or `HAVING` clause, or when an aggregate appears in the `SELECT` list or `ORDER BY`.
+
+- `COUNT(*)` counts rows. `COUNT(expr)` counts the rows where `expr` is not `NULL`. Both return `integer` and never return `NULL`.
+- `SUM`, `AVG`, `MIN`, and `MAX` ignore `NULL` inputs. When a group has no non-`NULL` input they return `NULL`.
+- `SUM(integer)` returns `integer` and fails with `execution_error` on 64-bit overflow. `SUM(decimal)` returns `decimal`.
+- `AVG` accepts integer or decimal input and returns `decimal`.
+- `MIN` and `MAX` accept integer, decimal, or text and preserve the argument type. Booleans have no ordering and are rejected with `invalid_aggregate`.
+- `SUM` and `AVG` reject non-numeric arguments with `invalid_aggregate`.
+- Group keys compare structurally: `NULL` equals `NULL` for grouping, and each distinct key combination forms one group. Groups are emitted in first-seen order.
+- A global aggregate has no `GROUP BY` and emits exactly one row, even when the input is empty. `COUNT(*)` is then `0` and the other aggregates are `NULL`.
+- A grouped aggregate emits no rows when the input is empty.
+- In a grouping context, every non-aggregate column reference in `SELECT`, `HAVING`, and `ORDER BY` must appear in `GROUP BY`, or the query fails with `invalid_grouping`. Expressions over grouped columns are allowed, such as `SELECT dept_id + 1 ... GROUP BY dept_id`.
+- Aggregates may not appear in `WHERE`, `ON`, or `GROUP BY`, and may not be nested. These are `invalid_aggregate`.
+- Structurally identical aggregates are computed once and shared across `SELECT`, `HAVING`, and `ORDER BY`.
+- Aggregation materializes its input. The cost is bounded by the scanned table size, not by the query.
+
 ### Ordering and limiting
 
-- `ORDER BY` evaluates each term against the source row, so it can only reference source columns, not output aliases or positions. The planner places sorting before projection, so ordering by a column that is not selected still works.
+- `ORDER BY` evaluates each term against the row the stage below it produces. Without grouping that is the source row, so it can only reference source columns, not output aliases or positions. With grouping it can reference group keys, aggregates, and expressions over them, but still not output aliases or positions.
 - Sorting is stable: rows that compare equal keep their input order.
 - `NULL` sorts after every non-NULL value in both `ASC` and `DESC`. `DESC` reverses the order of known values only, never the placement of NULLs.
 - Boolean expressions are rejected in `ORDER BY` with `type_error`; booleans have no ordering.
@@ -128,6 +151,7 @@ Open questions:
 | Whether an empty result is distinguishable from a zero-row result | Resolved in Phase 5 — a result is its schema plus zero or more rows; there is no separate empty state |
 | Whether `decimal` becomes exact arithmetic | Deferred; binary64 is accepted debt (ADR 0005) |
 | Whether joins are reordered or indexed | Deferred; left-deep nested loop is accepted for now (ADR 0011) |
+| Whether aggregation streams or pre-aggregates | Deferred; the aggregate materializes its input and groups in memory (ADR 0012) |
 
 ## Reading errors
 
@@ -151,7 +175,9 @@ Errors carry a stable `code` and a 1-based line and column where the parser, val
 | `unknown_column` | `internal/validate` | A column reference does not resolve. |
 | `ambiguous_column` | `internal/validate` | A column reference matches more than one source. |
 | `duplicate_alias` | `internal/validate` | Two sources in the `FROM` tree share a table name or alias. |
-| `type_error` | `internal/eval`, `internal/validate`, `internal/execution` | An operator cannot accept its operand types, `WHERE` or `ON` is not boolean, or `ORDER BY` is boolean. |
+| `invalid_aggregate` | `internal/validate` | An aggregate is used in `WHERE`, `ON`, or `GROUP BY`, is nested, or has an argument type it cannot accept. |
+| `invalid_grouping` | `internal/validate` | A `SELECT`, `HAVING`, or `ORDER BY` expression references a column that is neither grouped nor aggregated. |
+| `type_error` | `internal/eval`, `internal/validate`, `internal/execution` | An operator cannot accept its operand types, `WHERE`, `ON`, or `HAVING` is not boolean, or `ORDER BY` is boolean. |
 | `execution_error` | `internal/eval` | Evaluation failed: division by zero, numeric overflow, or an unbound column. |
 | `timeout` | `internal/query` | Execution exceeded the configured deadline. Operators return `context.Canceled`/`context.DeadlineExceeded` unchanged so the query layer can classify it. |
 | `cancelled` | `internal/query` | The client cancelled the request. |

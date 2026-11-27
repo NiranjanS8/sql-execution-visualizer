@@ -23,12 +23,13 @@ import (
 type Kind string
 
 const (
-	KindScan    Kind = "scan"
-	KindJoin    Kind = "join"
-	KindFilter  Kind = "filter"
-	KindSort    Kind = "sort"
-	KindProject Kind = "project"
-	KindLimit   Kind = "limit"
+	KindScan      Kind = "scan"
+	KindJoin      Kind = "join"
+	KindFilter    Kind = "filter"
+	KindAggregate Kind = "aggregate"
+	KindSort      Kind = "sort"
+	KindProject   Kind = "project"
+	KindLimit     Kind = "limit"
 )
 
 // Node is one logical operator. Schema is the shape of the rows the node emits,
@@ -108,6 +109,74 @@ func (n *Filter) Kind() Kind             { return KindFilter }
 func (n *Filter) Children() []Node       { return []Node{n.Input} }
 func (n *Filter) Schema() catalog.Schema { return n.Input.Schema() }
 func (n *Filter) Describe() string       { return formatExpr(n.Predicate) }
+
+// GroupKey is one GROUP BY key. Expr is evaluated against the aggregate input.
+type GroupKey struct {
+	Name string
+	Type catalog.Type
+	Expr sqlparse.Expression
+}
+
+// AggregateTerm is one aggregate computed by an Aggregate node. Argument is nil
+// only for COUNT(*).
+type AggregateTerm struct {
+	Name     string
+	Kind     sqlparse.AggregateKind
+	Type     catalog.Type
+	Argument sqlparse.Expression
+}
+
+// Aggregate groups its input by the group keys and computes one value per
+// aggregate term. The output row is the group key values followed by the
+// aggregate values. With no group keys it is a global aggregate and emits exactly
+// one row, even when the input is empty.
+type Aggregate struct {
+	Input     Node
+	GroupKeys []GroupKey
+	Terms     []AggregateTerm
+
+	schema catalog.Schema
+}
+
+func NewAggregate(input Node, groupKeys []GroupKey, terms []AggregateTerm) (*Aggregate, error) {
+	if input == nil {
+		return nil, fmt.Errorf("planner: aggregate has no input")
+	}
+
+	defs := make([]catalog.ColumnDef, 0, len(groupKeys)+len(terms))
+	for _, key := range groupKeys {
+		defs = append(defs, catalog.ColumnDef{Name: key.Name, Type: key.Type})
+	}
+	for _, term := range terms {
+		defs = append(defs, catalog.ColumnDef{Name: term.Name, Type: term.Type})
+	}
+
+	schema := catalog.Schema{}
+	if len(defs) > 0 {
+		built, err := catalog.NewResultSchema(defs...)
+		if err != nil {
+			return nil, fmt.Errorf("planner: aggregate schema: %w", err)
+		}
+		schema = built
+	}
+
+	return &Aggregate{Input: input, GroupKeys: groupKeys, Terms: terms, schema: schema}, nil
+}
+
+func (n *Aggregate) Kind() Kind             { return KindAggregate }
+func (n *Aggregate) Children() []Node       { return []Node{n.Input} }
+func (n *Aggregate) Schema() catalog.Schema { return n.schema }
+
+func (n *Aggregate) Describe() string {
+	parts := make([]string, 0, len(n.GroupKeys)+len(n.Terms))
+	for _, key := range n.GroupKeys {
+		parts = append(parts, formatExpr(key.Expr))
+	}
+	for _, term := range n.Terms {
+		parts = append(parts, formatAggregate(term.Kind, term.Argument))
+	}
+	return strings.Join(parts, ", ")
+}
 
 // SortTerm is one ORDER BY term.
 type SortTerm struct {

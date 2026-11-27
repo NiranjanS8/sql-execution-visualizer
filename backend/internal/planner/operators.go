@@ -55,6 +55,26 @@ func BuildOperator(node Node, inputs ...execution.Operator) (execution.Operator,
 		}
 		return execution.NewFilter(input, n.Predicate), nil
 
+	case *Aggregate:
+		input, err := oneInput(node, inputs)
+		if err != nil {
+			return nil, err
+		}
+		groupKeys := make([]execution.GroupKey, len(n.GroupKeys))
+		for i, key := range n.GroupKeys {
+			groupKeys[i] = execution.GroupKey{Name: key.Name, Type: key.Type, Expr: key.Expr}
+		}
+		aggregates := make([]execution.AggregateSpec, len(n.Terms))
+		for i, term := range n.Terms {
+			aggregates[i] = execution.AggregateSpec{
+				Name:     term.Name,
+				Kind:     term.Kind,
+				Type:     term.Type,
+				Argument: term.Argument,
+			}
+		}
+		return execution.NewAggregate(input, groupKeys, aggregates)
+
 	case *Sort:
 		input, err := oneInput(node, inputs)
 		if err != nil {

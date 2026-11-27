@@ -4,6 +4,7 @@ import {
   Filter,
   GitMerge,
   Scissors,
+  Sigma,
   Table2,
   type LucideIcon,
 } from "lucide-react";
@@ -22,6 +23,7 @@ const operators: Record<OperatorKind, OperatorMeta> = {
   scan: { name: "Scan", icon: Table2, colorVariable: "--ql-op-scan" },
   join: { name: "Join", icon: GitMerge, colorVariable: "--ql-op-join" },
   filter: { name: "Filter", icon: Filter, colorVariable: "--ql-op-filter" },
+  aggregate: { name: "Aggregate", icon: Sigma, colorVariable: "--ql-op-aggregate" },
   sort: { name: "Sort", icon: ArrowDownWideNarrow, colorVariable: "--ql-op-sort" },
   project: { name: "Project", icon: Columns3, colorVariable: "--ql-op-project" },
   limit: { name: "Limit", icon: Scissors, colorVariable: "--ql-op-sort" },
@@ -96,6 +98,8 @@ export function configurationLabel(kind: OperatorKind): string {
       return "condition";
     case "filter":
       return "predicate";
+    case "aggregate":
+      return "grouping";
     case "sort":
       return "order";
     case "project":

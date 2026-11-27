@@ -68,7 +68,9 @@ type OutputColumn struct {
 }
 
 // Query is a validated SELECT. Every ColumnRef reachable from the FROM tree,
-// Output, Where, and OrderBy carries a non-nil Resolved binding.
+// Output, Where, and OrderBy carries a non-nil Resolved binding. When
+// Aggregation is non-nil, Output, OrderBy, and Aggregation.Having reference the
+// aggregate operator's row instead of the FROM row.
 type Query struct {
 	From    *From
 	Sources []Source
@@ -76,6 +78,8 @@ type Query struct {
 	Where   sqlparse.Expression // nil when the statement has no WHERE clause
 	OrderBy []sqlparse.OrderItem
 	Limit   *int // nil when the statement has no LIMIT clause
+
+	Aggregation *Aggregation // nil when the query does not aggregate
 }
 
 // Resolve validates stmt against the tables in the catalog and returns the bound
@@ -86,18 +90,31 @@ func Resolve(stmt *sqlparse.Select, tables *catalog.Catalog) (*Query, error) {
 		return nil, err
 	}
 
-	output, err := resolveProjection(stmt.Items, sources)
-	if err != nil {
-		return nil, err
-	}
-
 	if stmt.Where != nil {
+		if err := rejectAggregates(stmt.Where, "WHERE"); err != nil {
+			return nil, err
+		}
 		if err := bind(stmt.Where, sources); err != nil {
 			return nil, err
 		}
 		if err := checkPredicate(stmt.Where, "WHERE"); err != nil {
 			return nil, err
 		}
+	}
+
+	for _, expr := range stmt.GroupBy {
+		if err := rejectAggregates(expr, "GROUP BY"); err != nil {
+			return nil, err
+		}
+	}
+
+	if needsAggregation(stmt) {
+		return resolveAggregation(stmt, from, sources)
+	}
+
+	output, err := resolveProjection(stmt.Items, sources)
+	if err != nil {
+		return nil, err
 	}
 
 	orderBy, err := resolveOrderBy(stmt.OrderBy, sources, output)
@@ -144,6 +161,9 @@ func resolveFrom(node sqlparse.FromNode, tables *catalog.Catalog, offset int) (*
 			return nil, nil, err
 		}
 
+		if err := rejectAggregates(n.On, "ON"); err != nil {
+			return nil, nil, err
+		}
 		if err := bind(n.On, sources); err != nil {
 			return nil, nil, err
 		}
@@ -355,6 +375,12 @@ func bind(expr sqlparse.Expression, sources []Source) error {
 
 	case *sqlparse.IsNull:
 		return bind(node.Operand, sources)
+
+	case *sqlparse.Aggregate:
+		if node.Argument == nil {
+			return nil
+		}
+		return bind(node.Argument, sources)
 
 	case *sqlparse.Star:
 		return &sqlparse.Error{

@@ -25,7 +25,7 @@ export type ExecutionInput = ExecutionSample & {
 
 export type ExecutionNode = {
   id: string;
-  kind: "scan" | "join" | "filter" | "sort" | "project" | "limit";
+  kind: "scan" | "join" | "filter" | "aggregate" | "sort" | "project" | "limit";
   label: string;
   parentId?: string;
   children: string[];

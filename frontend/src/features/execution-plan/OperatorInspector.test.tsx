@@ -101,6 +101,22 @@ describe("OperatorInspector", () => {
     expect(screen.getByText("failed")).toBeInTheDocument();
   });
 
+  it("labels aggregate configuration as grouping", () => {
+    const aggregate = filterNode({
+      id: "n2",
+      kind: "aggregate",
+      label: "dept_id, COUNT(*)",
+      rowsIn: 8,
+      rowsOut: 3,
+    });
+
+    render(<OperatorInspector node={aggregate} />);
+
+    expect(screen.getByRole("heading", { name: "Aggregate" })).toBeInTheDocument();
+    expect(screen.getByText("grouping")).toBeInTheDocument();
+    expect(screen.getByText("dept_id, COUNT(*)")).toBeInTheDocument();
+  });
+
   it("shows both input streams for a join", () => {
     const leftColumns: QueryColumn[] = [
       { id: "c1", name: "name", type: "text" },

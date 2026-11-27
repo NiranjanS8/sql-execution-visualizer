@@ -159,6 +159,63 @@ func TestRunQueryReturnsRowsAndExecutionTrace(t *testing.T) {
 	}
 }
 
+func TestRunQueryReturnsGroupedAggregates(t *testing.T) {
+	recorder := doJSON(t, newQueryTestHandler(t, nil), queryRequestDTO{
+		DatasetID: "samples",
+		SQL:       "SELECT dept_id, COUNT(*), SUM(salary) FROM employees GROUP BY dept_id ORDER BY dept_id",
+	})
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+
+	body := decodeBody[queryResponseDTO](t, recorder)
+	if body.RowCount != 3 || len(body.Rows) != 3 {
+		t.Fatalf("rowCount = %d, rows = %d; want 3", body.RowCount, len(body.Rows))
+	}
+
+	wantColumns := []struct{ name, typ string }{
+		{"dept_id", "integer"},
+		{"count", "integer"},
+		{"sum", "integer"},
+	}
+	for i, want := range wantColumns {
+		if body.Columns[i].Name != want.name || body.Columns[i].Type != want.typ {
+			t.Errorf("column %d = %+v, want %s %s", i, body.Columns[i], want.name, want.typ)
+		}
+	}
+
+	wantRows := [][3]any{
+		{"10", "4", "528000"},
+		{"20", "3", "269000"},
+		{nil, "1", "109000"},
+	}
+	for i, want := range wantRows {
+		for j, cell := range want {
+			if body.Rows[i][j] != cell {
+				t.Errorf("row %d column %d = %#v, want %#v", i, j, body.Rows[i][j], cell)
+			}
+		}
+	}
+
+	var aggregate *executionNodeDTO
+	for i := range body.Execution.Nodes {
+		if body.Execution.Nodes[i].Kind == "aggregate" {
+			aggregate = &body.Execution.Nodes[i]
+			break
+		}
+	}
+	if aggregate == nil {
+		t.Fatal("execution has no aggregate node")
+	}
+	if aggregate.Label != "dept_id, COUNT(*), SUM(salary)" {
+		t.Errorf("aggregate label = %q", aggregate.Label)
+	}
+	if aggregate.RowsIn != 8 || aggregate.RowsOut != 3 {
+		t.Errorf("aggregate rows = %d in, %d out; want 8 in, 3 out", aggregate.RowsIn, aggregate.RowsOut)
+	}
+}
+
 func TestRunQueryEncodesNullAndEmptyStringDistinctly(t *testing.T) {
 	recorder := doJSON(t, newQueryTestHandler(t, nil), queryRequestDTO{
 		DatasetID: "samples",
@@ -197,6 +254,8 @@ func TestRunQueryReportsStructuredErrors(t *testing.T) {
 		{name: "execution", sql: "SELECT salary / 0 FROM employees", wantStatus: http.StatusUnprocessableEntity, wantCode: "execution_error"},
 		{name: "ambiguous join column", sql: "SELECT id FROM employees e JOIN departments d ON e.dept_id = d.id", wantStatus: http.StatusBadRequest, wantCode: "ambiguous_column"},
 		{name: "duplicate alias", sql: "SELECT * FROM employees e JOIN departments e ON e.dept_id = e.id", wantStatus: http.StatusBadRequest, wantCode: "duplicate_alias"},
+		{name: "invalid grouping", sql: "SELECT name, COUNT(*) FROM employees", wantStatus: http.StatusBadRequest, wantCode: "invalid_grouping"},
+		{name: "invalid aggregate", sql: "SELECT SUM(active) FROM employees", wantStatus: http.StatusBadRequest, wantCode: "invalid_aggregate"},
 	}
 
 	for _, test := range tests {

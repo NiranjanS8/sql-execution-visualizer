@@ -10,11 +10,13 @@ import (
 )
 
 // Build turns a validated query into a logical plan. The operator order is
-// From → Filter → Sort → Project → Limit:
+// From → Filter → [Aggregate → Filter] → Sort → Project → Limit:
 //
 //   - The FROM tree becomes scans and joins.
-//   - WHERE runs before sorting so the sort sees fewer rows.
-//   - ORDER BY resolves source columns, so sorting must run before projection.
+//   - WHERE runs before grouping so the aggregate sees fewer rows.
+//   - GROUP BY and the aggregates run next; HAVING filters their output.
+//   - ORDER BY resolves against the grouped rows, so sorting runs before
+//     projection.
 //   - Projection builds the result schema.
 //   - LIMIT applies to the projected result.
 func Build(query *validate.Query) (*Plan, error) {
@@ -32,6 +34,18 @@ func Build(query *validate.Query) (*Plan, error) {
 
 	if query.Where != nil {
 		node = NewFilter(node, query.Where)
+	}
+
+	if query.Aggregation != nil {
+		aggregate, err := buildAggregate(node, query.Aggregation)
+		if err != nil {
+			return nil, err
+		}
+		node = aggregate
+
+		if query.Aggregation.Having != nil {
+			node = NewFilter(node, query.Aggregation.Having)
+		}
 	}
 
 	if len(query.OrderBy) > 0 {
@@ -65,6 +79,25 @@ func Build(query *validate.Query) (*Plan, error) {
 		return nil, err
 	}
 	return plan, nil
+}
+
+func buildAggregate(input Node, aggregation *validate.Aggregation) (Node, error) {
+	groupKeys := make([]GroupKey, len(aggregation.GroupBy))
+	for i, key := range aggregation.GroupBy {
+		groupKeys[i] = GroupKey{Name: key.Name, Type: key.Type, Expr: key.Expr}
+	}
+
+	terms := make([]AggregateTerm, len(aggregation.Aggregates))
+	for i, spec := range aggregation.Aggregates {
+		terms[i] = AggregateTerm{
+			Name:     spec.Name,
+			Kind:     spec.Kind,
+			Type:     spec.Type,
+			Argument: spec.Argument,
+		}
+	}
+
+	return NewAggregate(input, groupKeys, terms)
 }
 
 func buildFrom(from *validate.From) (Node, error) {
@@ -145,6 +178,54 @@ func validateNode(node Node) error {
 			return err
 		}
 		return validatePredicate(n.Predicate, "filter")
+
+	case *Aggregate:
+		if err := validateNode(n.Input); err != nil {
+			return err
+		}
+		for _, key := range n.GroupKeys {
+			if key.Expr == nil {
+				return fmt.Errorf("planner: aggregate group key has no expression")
+			}
+			if _, err := eval.Infer(key.Expr); err != nil {
+				return fmt.Errorf("planner: aggregate group key: %w", err)
+			}
+		}
+		for _, term := range n.Terms {
+			switch term.Kind {
+			case sqlparse.AggregateCount, sqlparse.AggregateSum, sqlparse.AggregateAvg,
+				sqlparse.AggregateMin, sqlparse.AggregateMax:
+			default:
+				return fmt.Errorf("planner: unknown aggregate kind %q", term.Kind)
+			}
+			if term.Kind != sqlparse.AggregateCount && term.Argument == nil {
+				return fmt.Errorf("planner: aggregate %s has no argument", term.Kind)
+			}
+			if term.Argument != nil {
+				if _, err := eval.Infer(term.Argument); err != nil {
+					return fmt.Errorf("planner: aggregate argument: %w", err)
+				}
+			}
+		}
+		want := len(n.GroupKeys) + len(n.Terms)
+		if n.Schema().Len() != want {
+			return fmt.Errorf("planner: aggregate schema has %d columns, want %d", n.Schema().Len(), want)
+		}
+		for i, key := range n.GroupKeys {
+			planned := n.Schema().ColumnAt(i)
+			if planned.Name != key.Name || planned.Type != key.Type {
+				return fmt.Errorf("planner: aggregate key %d is %s %s, want %s %s",
+					i, planned.Type, planned.Name, key.Type, key.Name)
+			}
+		}
+		for i, term := range n.Terms {
+			planned := n.Schema().ColumnAt(len(n.GroupKeys) + i)
+			if planned.Name != term.Name || planned.Type != term.Type {
+				return fmt.Errorf("planner: aggregate term %d is %s %s, want %s %s",
+					i, planned.Type, planned.Name, term.Type, term.Name)
+			}
+		}
+		return nil
 
 	case *Sort:
 		if err := validateNode(n.Input); err != nil {

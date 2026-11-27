@@ -776,6 +776,33 @@ func TestRecorderLeftJoinCountsUnmatchedRows(t *testing.T) {
 	}
 }
 
+func TestRecorderAggregateRecordsRowsInAndOut(t *testing.T) {
+	_, trace := execute(t, `
+		SELECT dept_id, COUNT(*)
+		FROM employees
+		GROUP BY dept_id
+	`, metrics.DefaultOptions())
+
+	aggregate := nodeOfKind(t, trace, planner.KindAggregate)
+	assertCounts(t, aggregate, 8, 3, metrics.StatusCompleted)
+
+	if aggregate.Label != "dept_id, COUNT(*)" {
+		t.Errorf("label = %q, want %q", aggregate.Label, "dept_id, COUNT(*)")
+	}
+	if len(aggregate.Children) != 1 {
+		t.Fatalf("children = %d, want 1", len(aggregate.Children))
+	}
+	if len(aggregate.Input.Rows) != 5 || !aggregate.Input.Truncated {
+		t.Errorf("input sample = %d rows, truncated %v; want 5 truncated",
+			len(aggregate.Input.Rows), aggregate.Input.Truncated)
+	}
+	for _, row := range aggregate.Output.Rows {
+		if len(row) != 2 {
+			t.Errorf("output sample row width = %d, want 2", len(row))
+		}
+	}
+}
+
 func TestRecorderJoinEmitsOneEdgePerInput(t *testing.T) {
 	_, trace := execute(t, `
 		SELECT e.name FROM employees e JOIN departments d ON e.dept_id = d.id
