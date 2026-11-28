@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { QueryResults } from "./QueryResults";
+import { ApiError } from "../../lib/api/client";
 import type { QueryRunState } from "./useQueryRun";
 import type { QueryColumn, QueryResult } from "../../types/query";
 
@@ -42,6 +43,10 @@ function runState(overrides: Partial<QueryRunState> = {}): QueryRunState {
     ...overrides,
   };
 }
+
+afterEach(() => {
+  Reflect.deleteProperty(navigator, "clipboard");
+});
 
 describe("QueryResults", () => {
   it("shows an idle empty state before a query runs", () => {
@@ -100,5 +105,46 @@ describe("QueryResults", () => {
     expect(screen.getByText("Query cancelled.")).toBeInTheDocument();
     expect(screen.getByText(/showing the last successful result/i)).toBeInTheDocument();
     expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
+  });
+
+  it("copies the result as CSV", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <QueryResults
+        state={runState({ status: "completed", result: queryResult() })}
+        exportName="employees"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /copy results as csv/i }));
+
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("name,salary\r\nAda Lovelace,145000\r\n"),
+    );
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+  });
+
+  it("adds a hint for an invalid grouping error", () => {
+    render(
+      <QueryResults
+        state={runState({
+          status: "failed",
+          error: new ApiError(
+            "Column name is neither grouped nor aggregated.",
+            400,
+            "invalid_grouping",
+          ),
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText(/every selected column must be grouped or aggregated/i),
+    ).toBeInTheDocument();
   });
 });

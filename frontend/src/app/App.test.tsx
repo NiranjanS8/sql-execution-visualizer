@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
@@ -235,6 +235,25 @@ describe("App", () => {
     expect(within(results).getByText("145000")).toBeInTheDocument();
     expect(within(results).getByText("1 row")).toBeInTheDocument();
     expect(within(results).getByText("limit 1000")).toBeInTheDocument();
+  });
+
+  it("records a successful run in session history", async () => {
+    renderApp();
+
+    fireEvent.click(await screen.findByRole("button", { name: /employees/i }));
+    fireEvent.click(screen.getByRole("tab", { name: "Query" }));
+    fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
+
+    expect(await screen.findByText("Ada Lovelace")).toBeInTheDocument();
+
+    const historyButton = screen.getByRole("button", { name: "Query history" });
+    await waitFor(() => expect(historyButton).toHaveTextContent("1"));
+    fireEvent.click(historyButton);
+
+    const dialog = screen.getByRole("dialog", { name: "Query history" });
+    expect(within(dialog).getByText('SELECT * FROM "employees" LIMIT 100;')).toBeInTheDocument();
+    expect(within(dialog).getByText("1 row")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Load" })).toBeInTheDocument();
   });
 
   it("preserves the last successful result and marks it stale after a failure", async () => {

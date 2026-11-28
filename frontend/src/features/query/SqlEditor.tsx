@@ -2,9 +2,11 @@ import { useEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
 import { StandardSQL, sql } from "@codemirror/lang-sql";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+
+import { tableSchema } from "./sqlSchema";
 
 const editorTheme = EditorView.theme({
   "&": {
@@ -61,16 +63,35 @@ const highlightStyle = HighlightStyle.define([
   { tag: tags.typeName, color: "var(--ql-op-project)" },
 ]);
 
+function languageFor(tableName: string, columns: readonly { name: string }[]) {
+  return sql({
+    dialect: StandardSQL,
+    schema: tableSchema(tableName, columns),
+    defaultTable: tableName,
+    upperCaseKeywords: true,
+  });
+}
+
 type SqlEditorProps = {
   value: string;
   onChange: (value: string) => void;
   onRun: () => void;
+  tableName: string;
+  columns: readonly { name: string }[];
   visible?: boolean;
 };
 
-export function SqlEditor({ value, onChange, onRun, visible = true }: SqlEditorProps) {
+export function SqlEditor({
+  value,
+  onChange,
+  onRun,
+  tableName,
+  columns,
+  visible = true,
+}: SqlEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const language = useRef(new Compartment());
   const initialValue = useRef(value);
   const onChangeRef = useRef(onChange);
   const onRunRef = useRef(onRun);
@@ -93,7 +114,7 @@ export function SqlEditor({ value, onChange, onRun, visible = true }: SqlEditorP
         doc: initialValue.current,
         extensions: [
           basicSetup,
-          sql({ dialect: StandardSQL }),
+          language.current.of(sql({ dialect: StandardSQL })),
           syntaxHighlighting(highlightStyle),
           editorTheme,
           EditorView.lineWrapping,
@@ -125,6 +146,17 @@ export function SqlEditor({ value, onChange, onRun, visible = true }: SqlEditorP
       view.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const instance = view.current;
+    if (!instance) {
+      return;
+    }
+
+    instance.dispatch({
+      effects: language.current.reconfigure(languageFor(tableName, columns)),
+    });
+  }, [tableName, columns]);
 
   useEffect(() => {
     const instance = view.current;

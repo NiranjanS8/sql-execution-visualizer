@@ -10,6 +10,7 @@ import { ImportDialog } from "../datasets/ImportDialog";
 import { TableDetailPanel } from "../datasets/TableDetailPanel";
 import { useDatasets, useDeleteDataset } from "../datasets/useDatasets";
 import { QueryWorkbench } from "../query/QueryWorkbench";
+import { useQueryHistory } from "../query/useQueryHistory";
 import type { DatasetDetail } from "../../types/dataset";
 
 type DetailTab = "table" | "query";
@@ -39,6 +40,7 @@ function EmptyDetail({ onImport, hasDatasets }: { onImport: () => void; hasDatas
 export function Workspace() {
   const datasets = useDatasets();
   const removeDataset = useDeleteDataset();
+  const queryHistory = useQueryHistory();
 
   const [selection, setSelection] = useState<TableSelection | null>(null);
   const [tab, setTab] = useState<DetailTab>("table");
@@ -131,6 +133,9 @@ export function Workspace() {
                   datasetName={selectedDataset.name}
                   tableId={selection.tableId}
                   tableName={selectedTable?.name ?? selection.tableId}
+                  history={queryHistory.entries}
+                  onRecordHistory={queryHistory.record}
+                  onClearHistory={queryHistory.clear}
                   visible={tab === "query"}
                 />
               </div>

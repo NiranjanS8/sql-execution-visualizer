@@ -93,16 +93,16 @@ Light is designed, not inverted: paper-toned canvas, pure white panels, and acce
 | `InspectorPanel` | layout | UI Phase B |
 | `Tabs` | ui | UI Phase B |
 | `Dialog` | ui | Built — Phase 2 (import) |
-| `SqlEditor` | feature | Built — Phase 8 (CodeMirror 6) |
-| `QueryWorkbench` | feature | Built — Phase 8 (editor, run/cancel, examples) |
-| `QueryResults` | feature | Built — Phase 8 (summary, stale/error/empty states) |
+| `SqlEditor` | feature | Built — Phase 8, extended Phase 12 (CodeMirror 6, schema-aware completion) |
+| `QueryWorkbench` | feature | Built — Phase 8, extended Phase 12 (editor, run/cancel, examples, history, split output) |
+| `QueryResults` | feature | Built — Phase 8, extended Phase 12 (summary, stale/error/empty states, CSV copy/download) |
 | `TabButton` | ui | Built — Phase 9 (shared output and detail tabs) |
 | `DataGrid` | data | Built — Phase 8 (shared by table preview and results) |
 | `ExecutionGraph` | feature | Built — Phase 9 (React Flow canvas, fit/reset, minimap above 12 nodes) |
 | `OperatorNode` | feature | Built — Phase 9, extended Phase 11 (aggregate family) |
 | `OperatorInspector` | feature | Built — Phase 9, extended Phase 10–11 (metrics, configuration, schemas, per-input bounded samples, errors) |
 | `OperatorList` | feature | Built — Phase 9 (accessible alternative, backend pre-order with depth indentation) |
-| `QueryHistory` | feature | UI Phase G |
+| `QueryHistoryDialog` | feature | Built — Phase 12 (session runs, load/rerun, clear) |
 | `SettingsDialog` | feature | UI Phase G |
 
 ## Interaction states

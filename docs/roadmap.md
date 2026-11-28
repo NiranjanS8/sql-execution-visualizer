@@ -4,7 +4,7 @@ Two plans run in parallel. The engineering plan builds the engine; the design pl
 
 ## Current position
 
-**Phase 0 — complete. UI Phases A, C, D, E, F — complete. Phases 1–11 — complete.** Next: Phase 12 (SQL editor and product polish).
+**Phase 0 — complete. UI Phases A, C, D, E, F — complete. Phases 1–12 — complete.** Next: Phase 13 (reliability, security, performance, release).
 
 ## Engineering phases
 
@@ -22,7 +22,7 @@ Two plans run in parallel. The engineering plan builds the engine; the design pl
 | 9 | Interactive execution-plan visualization | ✅ Complete |
 | 10 | Joins and multi-table queries | ✅ Complete |
 | 11 | Aggregation and grouping | ✅ Complete |
-| 12 | SQL editor and product polish | — |
+| 12 | SQL editor and product polish | ✅ Complete |
 | 13 | Reliability, security, performance, release | — |
 
 ## UI phases
