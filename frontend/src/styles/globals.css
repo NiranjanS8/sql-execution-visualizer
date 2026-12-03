@@ -60,6 +60,35 @@
   }
 }
 
+/* Short, one-shot entrance motion; the reduced-motion rule above disables it. */
+@keyframes ql-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ql-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ql-dialog-overlay {
+  animation: ql-overlay-in 120ms ease-out;
+}
+
+.ql-dialog-panel {
+  animation: ql-panel-in 140ms ease-out;
+}
+
 /*
  * React Flow is themed through its CSS variables so the graph follows the same
  * tokens as the rest of the workbench. These rules are unlayered on purpose:

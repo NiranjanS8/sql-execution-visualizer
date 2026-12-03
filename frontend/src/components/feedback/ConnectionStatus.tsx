@@ -23,7 +23,8 @@ export function ConnectionStatus() {
       className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-2 py-0.5 text-[11px] text-ink-muted"
     >
       <span className={cn("size-1.5 rounded-full", dot)} aria-hidden="true" />
-      {label}
+      <span className="hidden sm:inline">{label}</span>
+      <span className="sr-only sm:hidden">{label}</span>
     </span>
   );
 }

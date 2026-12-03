@@ -14,7 +14,7 @@ A technical workspace modelled on database consoles, code editors, and node-base
 
 ### Rationale
 
-The product's job is to make execution observable. That argues for a workbench: a persistent shell, resizable regions, and a large canvas that belongs to the graph. Dark-first is not decoration — it keeps a glowing operator selection and coloured operator families legible against low-luminance chrome, which is exactly the signal users scan for.
+The product's job is to make execution observable. That argues for a workbench: a persistent shell, a stable explorer, and a large canvas that belongs to the graph. Dark-first is not decoration — it keeps a glowing operator selection and coloured operator families legible against low-luminance chrome, which is exactly the signal users scan for.
 
 ## Colour tokens
 
@@ -72,7 +72,7 @@ Fonts resolve locally. No webfont is fetched, so the app works offline and canno
 
 ## Themes
 
-`dark` (default), `light`, `system`. The preference persists in `localStorage` under `querylens.theme` and is applied as `data-theme` on `<html>`.
+`dark` (default), `light`, `system`. The preference persists in `localStorage` under `querylens.theme` and is applied as `data-theme` on `<html>`. Editor font size and line wrapping persist separately under `querylens.editor`. Both are browser-local; neither is sent to the API. The **Settings** dialog is the single place to change them.
 
 Light is designed, not inverted: paper-toned canvas, pure white panels, and accents darkened until they hold 4.5:1 against light surfaces.
 
@@ -92,9 +92,9 @@ Light is designed, not inverted: paper-toned canvas, pure white panels, and acce
 | `ExplorerSidebar` | layout | UI Phase B/C |
 | `InspectorPanel` | layout | UI Phase B |
 | `Tabs` | ui | UI Phase B |
-| `Dialog` | ui | Built — Phase 2 (import) |
-| `SqlEditor` | feature | Built — Phase 8, extended Phase 12 (CodeMirror 6, schema-aware completion) |
-| `QueryWorkbench` | feature | Built — Phase 8, extended Phase 12 (editor, run/cancel, examples, history, split output) |
+| `Dialog` | ui | Built — Phase 2 (import), extended UI Phase G (focus trap, focus restore, unique title ID, entrance motion) |
+| `SqlEditor` | feature | Built — Phase 8, extended Phase 12 (CodeMirror 6, schema-aware completion), UI Phase G (live font size and wrapping) |
+| `QueryWorkbench` | feature | Built — Phase 8, extended Phase 12 (editor, run/cancel, examples, history, split output), UI Phase G–H (responsive metadata) |
 | `QueryResults` | feature | Built — Phase 8, extended Phase 12 (summary, stale/error/empty states, CSV copy/download) |
 | `TabButton` | ui | Built — Phase 9 (shared output and detail tabs) |
 | `DataGrid` | data | Built — Phase 8 (shared by table preview and results) |
@@ -103,7 +103,7 @@ Light is designed, not inverted: paper-toned canvas, pure white panels, and acce
 | `OperatorInspector` | feature | Built — Phase 9, extended Phase 10–11 (metrics, configuration, schemas, per-input bounded samples, errors) |
 | `OperatorList` | feature | Built — Phase 9 (accessible alternative, backend pre-order with depth indentation) |
 | `QueryHistoryDialog` | feature | Built — Phase 12 (session runs, load/rerun, clear) |
-| `SettingsDialog` | feature | UI Phase G |
+| `SettingsDialog` | feature | Built — UI Phase G (theme, editor preferences, limits, shortcuts, about, reset) |
 
 ## Interaction states
 
@@ -118,7 +118,7 @@ Every interactive surface defines: default, hover, focus-visible, active, disabl
 
 ## Motion
 
-Transitions are 120–160ms and only communicate state: node selection, panel open/close, hover, spinner during fetch. Graph edges do not animate continuously. `prefers-reduced-motion` collapses all durations to near zero.
+Transitions are 120–160ms and only communicate state: node selection, panel open/close, hover, spinner during fetch. Dialogs fade in over 120ms and their panel fades and lifts over 140ms. Graph edges do not animate continuously. `prefers-reduced-motion` collapses all durations to near zero, including the dialog entrance.
 
 ## Graph theming
 
@@ -128,17 +128,20 @@ React Flow ships its own CSS layer. `globals.css` declares `@layer theme, base, 
 
 | Width | Layout |
 | --- | --- |
-| ≥1440px | Three regions, all resizable |
-| 1024–1439px | Narrow explorer, collapsible inspector |
-| 768–1023px | Explorer and inspector become drawers |
-| <768px | Single work area; the plan's list view is one tap away |
+| ≥1024px | Explorer is a 260px side column; workbench sits beside it; split output is side by side |
+| 640–1023px | Explorer stacks above the workbench, capped at `38vh`; split output stacks |
+| <640px | Same stacked layout; editor row is 160px; run ID, operator count, and connection label collapse to accessible names |
 
 ## Accessibility commitments
 
 - Keyboard reachable controls with visible focus rings.
+- Dialogs focus their panel on open, trap Tab inside, restore focus to the opener on close, and close on Escape.
 - Icon-only buttons carry `aria-label` and a `title`.
 - Status changes announce through `aria-live="polite"`.
 - Tables use real `<th>` elements with scope.
 - The execution graph always has a list-view equivalent.
 - Minimum contrast 4.5:1 for text, 3:1 for graphical objects.
 - Layout remains usable at 200% zoom.
+- `prefers-reduced-motion: reduce` removes entrance and transition motion, not state changes.
+
+Evidence and open checks are recorded in [visual-qa.md](visual-qa.md).

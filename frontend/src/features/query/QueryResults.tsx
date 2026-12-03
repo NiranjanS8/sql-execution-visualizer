@@ -214,7 +214,9 @@ function ResultsHeader({ state, exportName }: { state: QueryRunState; exportName
             <span>execution {formatDuration(result.execution.durationMs)}</span>
             <span>{result.execution.nodes.length} operators</span>
             <span>limit {result.resultLimit}</span>
-            <span title={result.queryRunId}>{result.queryRunId}</span>
+            <span className="hidden max-w-[10rem] truncate sm:inline" title={result.queryRunId}>
+              {result.queryRunId}
+            </span>
           </div>
         </div>
       ) : null}

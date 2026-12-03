@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -7,6 +7,8 @@ import {
   MiniMap,
   Panel,
   ReactFlow,
+  ReactFlowProvider,
+  useNodesInitialized,
   useNodesState,
   type Edge,
   type OnSelectionChangeParams,
@@ -41,7 +43,15 @@ function buildNodes(layout: PlanLayout, selectedNodeId: string | null): Operator
   }));
 }
 
-export function ExecutionGraph({
+export function ExecutionGraph(props: ExecutionGraphProps) {
+  return (
+    <ReactFlowProvider>
+      <ExecutionGraphCanvas {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function ExecutionGraphCanvas({
   trace,
   selectedNodeId,
   onSelectNode,
@@ -52,6 +62,10 @@ export function ExecutionGraph({
     buildNodes(layout, selectedNodeId),
   );
   const [flow, setFlow] = useState<ReactFlowInstance<OperatorFlowNode, Edge> | null>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const fitted = useRef(false);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const nodesInitialized = useNodesInitialized();
 
   const edges = useMemo<Edge[]>(
     () =>
@@ -97,14 +111,42 @@ export function ExecutionGraph({
   }, [selectedNodeId, setNodes]);
 
   useEffect(() => {
-    if (!active || !flow) {
+    const element = container.current;
+    if (!element) {
       return;
     }
+
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect) {
+        setSize({ width: rect.width, height: rect.height });
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // The plan pane stays mounted while hidden in the Results view. Fitting must
+  // wait until the pane has a real size, then happen once so a user's own pan
+  // and zoom survive later tab switches.
+  useEffect(() => {
+    if (
+      !active ||
+      !flow ||
+      !nodesInitialized ||
+      fitted.current ||
+      size.width === 0 ||
+      size.height === 0
+    ) {
+      return;
+    }
+
     const frame = window.requestAnimationFrame(() => {
+      fitted.current = true;
       void flow.fitView({ ...fitViewOptions, duration: 0 });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [active, flow]);
+  }, [active, flow, nodesInitialized, size.height, size.width]);
 
   const handleSelectionChange = useCallback(
     ({ nodes: selected }: OnSelectionChangeParams<OperatorFlowNode>) => {
@@ -119,7 +161,7 @@ export function ExecutionGraph({
   }, [flow, layout, selectedNodeId, setNodes]);
 
   return (
-    <div className="h-full w-full">
+    <div ref={container} className="h-full w-full">
       <ReactFlow<OperatorFlowNode, Edge>
         nodes={nodes}
         edges={edges}

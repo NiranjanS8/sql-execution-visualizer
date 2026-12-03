@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { basicSetup } from "codemirror";
 import { StandardSQL, sql } from "@codemirror/lang-sql";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -6,13 +6,14 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
+import { useEditorPreferences } from "../../app/providers/editorPreferencesContext";
 import { tableSchema } from "./sqlSchema";
 
 const editorTheme = EditorView.theme({
   "&": {
     backgroundColor: "transparent",
     color: "var(--ql-ink)",
-    fontSize: "12px",
+    fontSize: "var(--ql-editor-font-size, 12px)",
     height: "100%",
   },
   ".cm-scroller": {
@@ -92,9 +93,12 @@ export function SqlEditor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
+  const wrapping = useRef(new Compartment());
   const initialValue = useRef(value);
   const onChangeRef = useRef(onChange);
   const onRunRef = useRef(onRun);
+  const { fontSize, wrap } = useEditorPreferences();
+  const initialWrap = useRef(wrap);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -117,7 +121,7 @@ export function SqlEditor({
           language.current.of(sql({ dialect: StandardSQL })),
           syntaxHighlighting(highlightStyle),
           editorTheme,
-          EditorView.lineWrapping,
+          wrapping.current.of(initialWrap.current ? EditorView.lineWrapping : []),
           EditorView.contentAttributes.of({ "aria-label": "SQL editor" }),
           Prec.high(
             keymap.of([
@@ -164,6 +168,17 @@ export function SqlEditor({
       return;
     }
 
+    instance.dispatch({
+      effects: wrapping.current.reconfigure(wrap ? EditorView.lineWrapping : []),
+    });
+  }, [wrap]);
+
+  useEffect(() => {
+    const instance = view.current;
+    if (!instance) {
+      return;
+    }
+
     const current = instance.state.doc.toString();
     if (current !== value) {
       instance.dispatch({
@@ -178,5 +193,11 @@ export function SqlEditor({
     }
   }, [visible]);
 
-  return <div ref={host} className="h-full min-h-0 overflow-hidden" />;
+  return (
+    <div
+      ref={host}
+      className="h-full min-h-0 overflow-hidden"
+      style={{ "--ql-editor-font-size": `${fontSize}px` } as CSSProperties}
+    />
+  );
 }

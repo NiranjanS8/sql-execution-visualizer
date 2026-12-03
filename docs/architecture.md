@@ -84,6 +84,8 @@ The execution-plan view is a pure renderer of that trace. `frontend/src/features
 
 Query history is session-only and lives above the table-keyed workbench, so switching tables does not discard it. CSV export writes the current result rows with an explicit NULL convention, and schema completion reconfigures CodeMirror's SQL language when table metadata arrives. See [ADR 0013](decisions/0013-query-history-export-and-completions.md).
 
+Settings centralizes the persisted theme and editor preferences, read-only server-limit defaults, keyboard shortcuts, the API version, and reset-preferences. Theme and editor preferences live in `localStorage` (`querylens.theme`, `querylens.editor`) and never travel to the backend; the limits section is reference information, not a control surface. The shared dialog traps focus, restores it on close, and enters with reduced-motion-aware motion. The execution graph fits itself once, after its pane has a real size and its nodes are initialized, because the plan pane stays mounted while hidden. See [ADR 0014](decisions/0014-settings-and-visual-qa.md) and [visual-qa.md](design/visual-qa.md).
+
 ## Assumptions
 
 1. Single user, local process. No authentication, no multi-tenancy, no network database connectors.

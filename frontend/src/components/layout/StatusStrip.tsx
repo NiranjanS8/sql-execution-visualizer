@@ -26,7 +26,7 @@ export function StatusStrip() {
           <span>v{data.version}</span>
         </>
       ) : null}
-      <span className="ml-auto hidden sm:inline">phase 12 · polish</span>
+      <span className="ml-auto hidden sm:inline">ui phases g–h · polish</span>
     </footer>
   );
 }

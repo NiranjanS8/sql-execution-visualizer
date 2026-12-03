@@ -35,7 +35,7 @@ export function DatasetExplorer({
   onRetry,
 }: DatasetExplorerProps) {
   return (
-    <aside className="flex min-h-0 flex-col border-line bg-panel lg:border-r">
+    <aside className="flex max-h-[38vh] min-h-0 shrink-0 flex-col border-b border-line bg-panel lg:max-h-none lg:border-r lg:border-b-0">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
         <h2 className="text-[10px] font-medium tracking-[0.08em] text-ink-faint uppercase">
           Explorer
@@ -101,8 +101,7 @@ export function DatasetExplorer({
 
             <ul className="mt-0.5">
               {dataset.tables.map((table) => {
-                const active =
-                  selected?.datasetId === dataset.id && selected.tableId === table.id;
+                const active = selected?.datasetId === dataset.id && selected.tableId === table.id;
 
                 return (
                   <li key={table.id}>

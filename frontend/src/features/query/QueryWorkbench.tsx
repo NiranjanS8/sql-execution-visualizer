@@ -256,7 +256,7 @@ export function QueryWorkbench({
         </div>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(120px,220px)_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(100px,160px)_minmax(0,1fr)] sm:grid-rows-[minmax(120px,220px)_minmax(0,1fr)]">
         <section aria-label="SQL editor" className="min-h-0 border-b border-line bg-panel">
           <SqlEditor
             value={sql}
@@ -285,7 +285,7 @@ export function QueryWorkbench({
               Split
             </TabButton>
             {queryResult ? (
-              <span className="ml-auto font-mono text-[10px] text-ink-faint">
+              <span className="ml-auto hidden font-mono text-[10px] text-ink-faint sm:inline">
                 {queryResult.execution.nodes.length} operators
               </span>
             ) : null}

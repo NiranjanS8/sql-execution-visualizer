@@ -170,6 +170,7 @@ function renderApp() {
 
 describe("App", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     vi.stubGlobal("fetch", mockApi());
   });
 
@@ -191,6 +192,39 @@ describe("App", () => {
 
     expect(await screen.findAllByText("API connected")).not.toHaveLength(0);
     expect(await screen.findAllByText("v0.1.0-dev")).not.toHaveLength(0);
+  });
+
+  it("opens settings from the top bar and switches the theme", async () => {
+    renderApp();
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Light" }));
+
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("opens settings with the ? shortcut outside the editor", () => {
+    renderApp();
+
+    fireEvent.keyDown(document.body, { key: "?" });
+
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+  });
+
+  it("does not open settings when ? is typed into a field", () => {
+    renderApp();
+    const field = document.createElement("input");
+    document.body.append(field);
+
+    fireEvent.keyDown(field, { key: "?" });
+
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+    field.remove();
   });
 
   it("shows the schema and a row preview for a selected table", async () => {

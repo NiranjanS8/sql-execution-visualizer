@@ -4,7 +4,7 @@ Two plans run in parallel. The engineering plan builds the engine; the design pl
 
 ## Current position
 
-**Phase 0 — complete. UI Phases A, C, D, E, F — complete. Phases 1–12 — complete.** Next: Phase 13 (reliability, security, performance, release).
+**Phase 0 — complete. UI Phases A, C–H — complete. UI Phase B is partial (shell and tokens; resizable panels deferred). Phases 1–12 — complete.** Next: Phase 13 (reliability, security, performance, release).
 
 ## Engineering phases
 
@@ -35,11 +35,13 @@ Two plans run in parallel. The engineering plan builds the engine; the design pl
 | D | SQL editor | ✅ Complete |
 | E | Results grid | ✅ Complete |
 | F | Execution graph and operator inspector | ✅ Complete |
-| G | History, settings, polish | Next |
-| H | Visual QA and release readiness | — |
+| G | History, settings, polish | ✅ Complete |
+| H | Visual QA and release readiness | ✅ Complete |
 
 ## Sequencing notes
 
 - UI Phase A must precede component work, which is why it landed with Phase 0.
 - UI Phase B's resizable panels are deferred until there are at least two panels worth resizing (UI Phase C/D). Building a three-pane splitter with placeholder content would produce dead controls.
 - Phase 3 (parser) and UI Phase D (editor) met at the query API in Phase 8, where the editor became the first real client of `POST /queries`.
+- UI Phase G replaced the planned “reset workspace layout” with “reset preferences” because no resizable, persisted layout exists yet. The settings dialog, editor preferences, focus management, and responsive fixes are recorded in [ADR 0014](decisions/0014-settings-and-visual-qa.md).
+- UI Phase H evidence is in [visual-qa.md](design/visual-qa.md). It covers desktop, laptop, tablet, mobile, a 200% zoom proxy, keyboard navigation, reduced motion, empty datasets, long identifiers, and 1,000-row results. Real screen-reader, touch-device, and Firefox/Safari checks remain open.
