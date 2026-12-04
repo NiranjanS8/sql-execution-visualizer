@@ -1,7 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup } from "@testing-library/react";
+import { configure, cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+
+// The full suite runs many jsdom environments in parallel. On a loaded machine
+// the first query can resolve after the one-second default, so allow a longer
+// wait before declaring a rendered result missing.
+configure({ asyncUtilTimeout: 3_000 });
 
 afterEach(() => {
   cleanup();

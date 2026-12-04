@@ -27,6 +27,7 @@ type Join struct {
 
 	rightWidth int
 	nullRight  catalog.Row
+	probe      catalog.Row
 
 	rightRows []catalog.Row
 	loaded    bool
@@ -69,6 +70,7 @@ func NewJoin(
 		schema:     schema,
 		rightWidth: rightWidth,
 		nullRight:  make(catalog.Row, rightWidth),
+		probe:      make(catalog.Row, 0, left.Schema().Len()+rightWidth),
 	}, nil
 }
 
@@ -108,16 +110,17 @@ func (j *Join) Next(ctx context.Context) (catalog.Row, error) {
 				return nil, err
 			}
 
-			combined := j.combine(j.leftRow, j.rightRows[j.rightIndex])
+			rightRow := j.rightRows[j.rightIndex]
 			j.rightIndex++
 
-			ok, err := j.matches(combined)
+			j.fillProbe(j.leftRow, rightRow)
+			ok, err := j.matches(j.probe)
 			if err != nil {
 				return nil, err
 			}
 			if ok {
 				j.matched = true
-				return combined, nil
+				return j.combine(j.leftRow, rightRow), nil
 			}
 		}
 
@@ -166,6 +169,14 @@ func (j *Join) matches(row catalog.Row) (bool, error) {
 		}
 	}
 	return matched, nil
+}
+
+// fillProbe copies the pair into a reusable row for predicate evaluation. The
+// probe is never returned, so matched pairs still receive their own row.
+func (j *Join) fillProbe(left, right catalog.Row) {
+	j.probe = j.probe[:0]
+	j.probe = append(j.probe, left...)
+	j.probe = append(j.probe, right...)
 }
 
 func (j *Join) combine(left, right catalog.Row) catalog.Row {

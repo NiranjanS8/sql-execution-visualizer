@@ -482,3 +482,21 @@ The import budget is defined in `backend/internal/dataset/csv.go`; the query bud
 ## CORS
 
 Allowed origins come from `QUERYLENS_ALLOWED_ORIGINS` (comma-separated, default `http://localhost:5173`). Preflight requests are answered for `GET`, `POST`, `DELETE`, and `OPTIONS`, with `Content-Type` and `Accept` allowed.
+
+## Security and concurrency
+
+- The server binds to loopback by default and has no authentication. It is intended
+  for one local user; do not expose it to an untrusted network.
+- Imports use only the bytes in the multipart `file` part. There is no endpoint
+  that accepts a filesystem path, and a directory prefix in an uploaded filename
+  is reduced to the base name before it reaches dataset metadata.
+- SQL is read-only. Parse and validation reject `INSERT`, `UPDATE`, `DELETE`,
+  `DROP`, `ALTER`, `CREATE`, and other write statements before execution.
+- Request logging records method, path, status, and duration. It does not log
+  request bodies, imported CSV content, result rows, or full datasets.
+- Import, dataset, table, and query handlers are safe to call concurrently. The
+  dataset store and table catalog are guarded registries; tables are immutable
+  after creation; each query run owns its recorder; and query run IDs come from an
+  atomic sequence.
+- Exceeding a body or input limit is an error, never a truncation. A query that
+  exceeds the result limit returns `result_limit_exceeded` without partial rows.

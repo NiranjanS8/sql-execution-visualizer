@@ -4,7 +4,7 @@ A local-first, visual SQL execution engine for learning, debugging, and understa
 
 Load a dataset, write a query, run it, and see two things at once: the rows that came back, and a graph of the operators that produced them — each with its real row counts, duration, and configuration.
 
-> **Status: Phase 12 and UI Phases G–H — settings, polish, and visual QA.** The backend imports CSV files into in-memory datasets, parses and type-checks the supported SQL subset, plans queries over one or more tables into an inspectable operator tree, runs them through pull-based scan, join, filter, aggregate, sort, project, and limit operators, records per-run operator IDs, durations, per-input row counts, statuses, and bounded samples, and returns the rows and trace from `POST /api/v1/queries` under SQL length, timeout, and result-row limits. Inner and left outer joins resolve qualified and unqualified names across sources, reject ambiguous references and duplicate qualifiers, preserve duplicate column names in the joined result, and extend unmatched left rows with `NULL`. `GROUP BY`, `HAVING`, and `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` group rows with defined NULL behavior, including global aggregation over empty input; ungrouped columns, nested aggregates, and aggregates in `WHERE` or `ON` are rejected during validation. Unsupported syntax and invalid operand types fail loudly before execution. The frontend is a dataset explorer plus a query workbench: a CodeMirror SQL editor with schema-aware table and column suggestions, run/cancel controls (`Mod-Enter`, `Esc`), session query history, CSV copy/download, a result grid that preserves the last successful result when a later run fails, and an execution-plan view that renders the backend trace as an interactive operator graph with a graph/list toggle, a split results/plan view, and an operator inspector that shows both join inputs. Settings (`?` or the top bar) centralizes the persisted theme and editor preferences, read-only server-limit defaults, a keyboard-shortcut reference, the API version, and reset-preferences; dialogs trap and restore focus. See [docs/roadmap.md](docs/roadmap.md), [docs/sql-support.md](docs/sql-support.md), and [docs/design/visual-qa.md](docs/design/visual-qa.md).
+> **Status: Phase 13 and UI Phases G–H — release hardening, settings, polish, and visual QA.** The backend imports CSV files into in-memory datasets, parses and type-checks the supported SQL subset, plans queries over one or more tables into an inspectable operator tree, runs them through pull-based scan, join, filter, aggregate, sort, project, and limit operators, records per-run operator IDs, durations, per-input row counts, statuses, and bounded samples, and returns the rows and trace from `POST /api/v1/queries` under SQL length, timeout, and result-row limits. Inner and left outer joins resolve qualified and unqualified names across sources, reject ambiguous references and duplicate qualifiers, preserve duplicate column names in the joined result, and extend unmatched left rows with `NULL`. `GROUP BY`, `HAVING`, and `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` group rows with defined NULL behavior, including global aggregation over empty input; ungrouped columns, nested aggregates, and aggregates in `WHERE` or `ON` are rejected during validation. Unsupported syntax and invalid operand types fail loudly before execution. The frontend is a dataset explorer plus a query workbench: a CodeMirror SQL editor with schema-aware table and column suggestions, run/cancel controls (`Mod-Enter`, `Esc`), session query history, CSV copy/download, a result grid that preserves the last successful result when a later run fails, and an execution-plan view that renders the backend trace as an interactive operator graph with a graph/list toggle, a split results/plan view, and an operator inspector that shows both join inputs. Settings (`?` or the top bar) centralizes the persisted theme and editor preferences, read-only server-limit defaults, a keyboard-shortcut reference, the API version, and reset-preferences; dialogs trap and restore focus. Phase 13 adds concurrency and fuzz coverage, measured query benchmarks, an end-to-end API smoke test, and release documentation. See [docs/roadmap.md](docs/roadmap.md), [docs/sql-support.md](docs/sql-support.md), [docs/performance.md](docs/performance.md), [docs/troubleshooting.md](docs/troubleshooting.md), and [docs/design/visual-qa.md](docs/design/visual-qa.md).
 
 ## Why
 
@@ -45,6 +45,8 @@ npm run dev:web       # http://localhost:5173
 | `npm run dev:web` | Run only the Vite dev server |
 | `npm run build` | Build the API binary and the frontend bundle |
 | `npm test` | Run backend and frontend tests |
+| `npm run test:race` | Run backend tests with the race detector (requires cgo) |
+| `npm run bench:api` | Run query benchmarks with allocation counts |
 | `npm run lint` | `go vet` plus frontend ESLint |
 | `npm run fmt` | `gofmt` plus Prettier |
 | `npm run tidy` | `go mod tidy` |
@@ -89,9 +91,11 @@ The frontend reads build-time Vite variables.
 
 ## Documentation
 
-- [Architecture](docs/architecture.md) — boundaries, data flow, and open risks
-- [API](docs/api.md) — endpoints, error envelope, limits
+- [Architecture](docs/architecture.md) — boundaries, data flow, limits, and open risks
+- [API](docs/api.md) — endpoints, error envelope, limits, security
 - [SQL support](docs/sql-support.md) — what is supported, what is refused
+- [Performance](docs/performance.md) — benchmark method, measured results, profiling
+- [Troubleshooting](docs/troubleshooting.md) — startup, import, query, and test failures
 - [Design system](docs/design/design-system.md) — tokens, typography, component inventory
 - [Visual QA](docs/design/visual-qa.md) — viewport, keyboard, reduced-motion, and content-stress evidence
 - [Design references](docs/design/references.md) — the patterns this UI borrows from

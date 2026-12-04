@@ -3,7 +3,7 @@ SHELL := /bin/sh
 API_DIR := backend
 WEB_DIR := frontend
 
-.PHONY: help install dev api web build test test-api test-web lint fmt tidy clean
+.PHONY: help install dev api web build test test-api test-race test-web bench-api lint fmt tidy clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -31,8 +31,14 @@ test: ## Run all backend and frontend tests
 test-api: ## Run backend tests
 	npm run test:api
 
+test-race: ## Run backend tests with the race detector (requires cgo)
+	npm run test:race
+
 test-web: ## Run frontend tests
 	npm run test:web
+
+bench-api: ## Run query benchmarks with allocation counts
+	npm run bench:api
 
 lint: ## Vet Go code and lint the frontend
 	npm run lint

@@ -43,7 +43,7 @@ Data flows one way. Each layer depends on the one below it; none of them depend 
 | `internal/validate` | FROM-tree name resolution, column offsets, ambiguity/alias checks, wildcard expansion, aggregation resolution, output naming/types, type checks | 3–4, 10–11 |
 | `internal/eval` | Expression type inference, evaluation, three-valued NULL logic | 4 |
 | `internal/planner` | Logical plan tree (including joins and aggregation), operator ordering, explain output, operator mapping | 6, 10–11 |
-| `internal/execution` | Pull-based operators (scan, join, filter, aggregate, sort, project, limit) and cancellation | 5, 10–11 |
+| `internal/execution` | Pull-based operators (scan, join, filter, aggregate, sort, project, limit) and cancellation | 5, 10–11, 13 |
 | `internal/metrics` | Per-run operator IDs, durations, per-input row counts, bounded samples, statuses | 7, 10 |
 | `internal/query` | Orchestrates the pipeline under query limits and assembles the result with its trace | Implemented (Phase 8) |
 
@@ -70,11 +70,11 @@ Values are typed, not stringly. `NULL` is a distinct value, never an empty strin
 
 Expressions are type-checked before they run, and `NULL` follows SQL three-valued logic rather than ordinary boolean behaviour. The rules are in [ADR 0005](decisions/0005-expression-semantics.md).
 
-The execution model is pull-based iterators, because operator composition and instrumentation are simpler to reason about than a push model. Cancellation is passed through the execution context and checked inside long-running operators. Scan, filter, project, and limit stream; sort materializes its input so it can order it stably, the nested-loop join materializes its right input once so each left row can be matched against it, and aggregation materializes its input so every group is complete before it emits. See [ADR 0006](decisions/0006-execution-operators.md), [ADR 0011](decisions/0011-joins.md), and [ADR 0012](decisions/0012-aggregation.md).
+The execution model is pull-based iterators, because operator composition and instrumentation are simpler to reason about than a push model. Cancellation is passed through the execution context and checked inside long-running operators. Scan, filter, project, and limit stream; sort materializes its input so it can order it stably, the nested-loop join materializes its right input once so each left row can be matched against it, and aggregation materializes its input so every group is complete before it emits. The join evaluates each pair through a reusable probe row and allocates a result row only on a match. See [ADR 0006](decisions/0006-execution-operators.md), [ADR 0011](decisions/0011-joins.md), [ADR 0012](decisions/0012-aggregation.md), and [ADR 0015](decisions/0015-release-hardening.md).
 
 ## Current implementation status
 
-Phases 0–12 are implemented. The API exposes health, dataset import (CSV), dataset and table metadata, paginated row previews, and synchronous query execution. Data lives in memory and is lost on restart. The frontend is a dataset explorer with schema inspection, a bounded row grid, and a query workbench: a CodeMirror SQL editor with schema-aware table and column suggestions, run/cancel controls, session query history, CSV copy/download, a result grid with stale-result handling, and an execution-plan view with an operator graph, an accessible operator list, a split results/plan view, and an operator inspector that shows each input stream of a join.
+Phases 0–13 are implemented. The API exposes health, dataset import (CSV), dataset and table metadata, paginated row previews, and synchronous query execution. Data lives in memory and is lost on restart. The frontend is a dataset explorer with schema inspection, a bounded row grid, and a query workbench: a CodeMirror SQL editor with schema-aware table and column suggestions, run/cancel controls, session query history, CSV copy/download, a result grid with stale-result handling, and an execution-plan view with an operator graph, an accessible operator list, a split results/plan view, and an operator inspector that shows each input stream of a join.
 
 CSV import is deliberately conservative: it infers only `integer`, `decimal`, `boolean`, and `text`, treats empty fields and configured tokens as NULL, keeps identifier-like numerics (leading zeros) and int64 overflows as text, and reports adjusted headers before commit. The full contract is in [api.md](api.md) and [ADR 0003](decisions/0003-csv-import.md).
 
@@ -85,6 +85,14 @@ The execution-plan view is a pure renderer of that trace. `frontend/src/features
 Query history is session-only and lives above the table-keyed workbench, so switching tables does not discard it. CSV export writes the current result rows with an explicit NULL convention, and schema completion reconfigures CodeMirror's SQL language when table metadata arrives. See [ADR 0013](decisions/0013-query-history-export-and-completions.md).
 
 Settings centralizes the persisted theme and editor preferences, read-only server-limit defaults, keyboard shortcuts, the API version, and reset-preferences. Theme and editor preferences live in `localStorage` (`querylens.theme`, `querylens.editor`) and never travel to the backend; the limits section is reference information, not a control surface. The shared dialog traps focus, restores it on close, and enters with reduced-motion-aware motion. The execution graph fits itself once, after its pane has a real size and its nodes are initialized, because the plan pane stays mounted while hidden. See [ADR 0014](decisions/0014-settings-and-visual-qa.md) and [visual-qa.md](design/visual-qa.md).
+
+## Reliability and resource control
+
+Every input boundary is bounded server-side. Imports accept UTF-8 CSV bytes only, capped at 5 MiB, 100,000 rows, and 100 columns. Query request bodies are capped at 64 KiB, SQL at 10,000 characters, execution at 5 seconds, results at 1,000 rows, and each operator trace sample at 5 rows. Row pages are capped at 200. The API rejects a write statement before planning; no handler opens a client-supplied path or reads import content from disk. The full contract is in [api.md](api.md#limits).
+
+Imports, dataset metadata, and queries are safe to call concurrently. The dataset store and table catalog are guarded registries; tables are immutable after registration; each query owns its recorder; and run IDs use an atomic sequence. Concurrent import and query tests exercise one HTTP handler, and concurrent store and runner tests cover the lower layers. `go test -race` is the intended race check where a C toolchain is available; the current Windows machine has `CGO_ENABLED=0`, so that limitation is documented rather than hidden.
+
+CSV parsing, SQL parsing, and predicate evaluation have fuzz targets with seed corpora that also run under a normal `go test`. Logging is structured and deliberately excludes request bodies, imported content, result rows, and full datasets. A real-HTTP smoke test walks import → browse → query → trace → rejected write → delete. Measured query performance and its one resulting optimisation are in [performance.md](performance.md); operational failures and their remedies are in [troubleshooting.md](troubleshooting.md). The release decisions are recorded in [ADR 0015](decisions/0015-release-hardening.md).
 
 ## Assumptions
 
